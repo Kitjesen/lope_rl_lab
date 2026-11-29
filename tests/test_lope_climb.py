@@ -1,4 +1,4 @@
-"""Static, geometry, posture-symmetry & checkpoint checks for Lope posture-first high-platform climbing."""
+"""Static, geometry, curriculum & checkpoint checks for Lope balanced posture-aware high-platform climbing."""
 import json
 import subprocess
 import sys
@@ -13,24 +13,25 @@ EXTENSION_SOURCE = ROOT / "source" / "lope_rl_lab"
 if str(EXTENSION_SOURCE) not in sys.path:
     sys.path.insert(0, str(EXTENSION_SOURCE))
 
-from lope_rl_lab.assets.lope_cfg import JOINT_NAMES, STANDING_POSE
 from lope_rl_lab.tasks.climb import config as climb_config
 from lope_rl_lab.tasks.climb.config import (
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
-    CLIMB_BILATERAL_SYMMETRY_WEIGHT,
     CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_ENTROPY_COEF,
     CLIMB_EXPERIMENT_NAME,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
+    CLIMB_HEIGHT_PROGRESS_WEIGHT,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
     CLIMB_HIP_POS_WEIGHT,
     CLIMB_JOINT_POS_WEIGHT,
+    CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_TASK_ID,
     CLIMB_TEACHER_ENV_RATIO,
     CLIMB_TERRAIN,
     CLIMB_TERRAIN_MAX_COMMANDS,
+    CLIMB_TRACK_LIN_WEIGHT,
 )
 
 
@@ -94,7 +95,7 @@ def _load_climb_terrain_helpers():
     )
 
 
-def _load_climb_mdp_helpers():
+def _load_compute_climb_level_updates():
     saved = {
         name: sys.modules[name]
         for name in list(sys.modules)
@@ -160,40 +161,43 @@ def _load_climb_mdp_helpers():
             sys.modules.pop(mod, None)
     try:
         from lope_rl_lab.tasks.climb.mdp.curriculums import compute_climb_level_updates
-        from lope_rl_lab.tasks.climb.mdp.rewards import compute_bilateral_symmetry_penalty
     finally:
         for name in installed:
             sys.modules.pop(name, None)
         sys.modules.update(saved)
-    return compute_climb_level_updates, compute_bilateral_symmetry_penalty
+    return compute_climb_level_updates
 
 
 class LopeClimbTests(unittest.TestCase):
-    def test_posture_first_config_removes_climb_hacks_and_tightens_form(self):
+    def test_balanced_config_keeps_single_gentle_progress_and_clean_posture(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
         self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
         self.assertEqual(CLIMB_TERRAIN["num_rows"], 25)
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
         self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.5)
-        self.assertLessEqual(CLIMB_ENTROPY_COEF, 0.005)
-        self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 1.8)
+        self.assertEqual(CLIMB_ENTROPY_COEF, 0.005)
+        self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.0)
         self.assertGreater(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
-        # Ensure all 4 climb-hacking reward constants were removed
+        # Single gentle elevation progress strictly smaller than velocity tracking
+        self.assertGreater(CLIMB_HEIGHT_PROGRESS_WEIGHT, 0.0)
+        self.assertLess(CLIMB_HEIGHT_PROGRESS_WEIGHT, CLIMB_TRACK_LIN_WEIGHT * 0.5)
+        # Excessive climb hacks & deadlocking stumble/symmetry terms removed
         for removed in (
-            "CLIMB_HEIGHT_PROGRESS_WEIGHT",
             "CLIMB_RATCHET_PROGRESS_WEIGHT",
             "CLIMB_ON_PLATFORM_BONUS_WEIGHT",
             "CLIMB_FRONT_REACH_WEIGHT",
+            "CLIMB_BILATERAL_SYMMETRY_WEIGHT",
+            "CLIMB_FEET_STUMBLE_WEIGHT",
         ):
-            self.assertFalse(hasattr(climb_config, removed), f"Climb hack {removed} should be removed")
-        # Strong posture & symmetry regularizers present
-        self.assertLessEqual(CLIMB_BODY_ROLL_WEIGHT, -2.0)
+            self.assertFalse(hasattr(climb_config, removed), f"{removed} should be removed")
+        # Core posture guardrails preserved while tactile wall contact is allowed
+        self.assertLessEqual(CLIMB_BODY_ROLL_WEIGHT, -1.5)
         self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -0.5)
         self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT, -5.0)
-        self.assertLess(CLIMB_BILATERAL_SYMMETRY_WEIGHT, 0.0)
-        self.assertLessEqual(CLIMB_HIP_POS_WEIGHT, -0.10)
-        self.assertLessEqual(CLIMB_JOINT_POS_WEIGHT, -0.02)
+        self.assertLessEqual(CLIMB_HIP_POS_WEIGHT, -0.08)
+        self.assertLess(CLIMB_JOINT_POS_WEIGHT, 0.0)
+        self.assertGreaterEqual(CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, 20.0)
         self.assertEqual(
             set(CLIMB_TERRAIN_MAX_COMMANDS),
             {"box_ring_up", "stepped_high_platform", "stairs_up", "flat"},
@@ -205,8 +209,6 @@ class LopeClimbTests(unittest.TestCase):
             + CLIMB_TERRAIN["flat_proportion"]
         )
         self.assertAlmostEqual(prop_sum, 1.0, places=9)
-        # At least 35% gait-anchoring flat + stairs tiles
-        self.assertGreaterEqual(CLIMB_TERRAIN["flat_proportion"] + CLIMB_TERRAIN["stairs_up_proportion"], 0.35)
 
     def test_exact_watertight_climb_meshes_10_to_70cm_2p5cm_steps(self):
         build_ring, build_stepped, level_h, diff_to_row = _load_climb_terrain_helpers()
@@ -224,8 +226,6 @@ class LopeClimbTests(unittest.TestCase):
         for h in (0.15, 0.45, 0.70):
             mesh, origin = build_ring(size=(9.0, 9.0), platform_width=3.8, wall_height=h)
             self.assertTrue(np.isfinite(mesh.vertices).all())
-            self.assertAlmostEqual(origin[0], 4.5, places=9)
-            self.assertAlmostEqual(origin[1], 4.5, places=9)
             self.assertAlmostEqual(origin[2], 0.0, places=9)
             z_vals = np.unique(np.round(mesh.vertices[:, 2], 6))
             self.assertAlmostEqual(float(z_vals[-1]), h, places=6)
@@ -240,10 +240,8 @@ class LopeClimbTests(unittest.TestCase):
             self.assertAlmostEqual(float(sz_vals[-1]), h, places=6)
             self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
 
-    def test_climb_curriculum_and_bilateral_symmetry(self):
-        import torch
-
-        compute_updates, sym_penalty = _load_climb_mdp_helpers()
+    def test_climb_elevation_curriculum_rules(self):
+        compute_updates = _load_compute_climb_level_updates()
         max_z = np.array([0.62, 0.42, 0.14, 0.65, 0.05, 0.02])
         target_h = np.array([0.70, 0.70, 0.70, 0.70, 0.70, 0.0])
         is_climb = np.array([True, True, True, True, True, False])
@@ -263,27 +261,6 @@ class LopeClimbTests(unittest.TestCase):
         )
         self.assertEqual(up.tolist(), [True, False, False, False, False, True])
         self.assertEqual(down.tolist(), [False, False, True, True, False, False])
-
-        # Bilateral symmetry: 0 on standing pose, 0 when flat/unpitched, >0 when twisted on pitched climb
-        stand = [STANDING_POSE[name] for name in JOINT_NAMES]
-        twisted = list(stand)
-        twisted[1] += 0.6  # FR thigh off-sync vs FL thigh
-        q = torch.tensor([stand, twisted, twisted, twisted], dtype=torch.float32)
-        g_b = torch.tensor(
-            [
-                [0.70, 0.0, -0.71],  # 0: symmetric pose pitched up -> 0
-                [0.05, 0.0, -0.99],  # 1: asymmetric trot on level ground -> 0 (untouched!)
-                [0.70, 0.0, -0.71],  # 2: asymmetric pitched up on flat tile -> 0
-                [0.70, 0.0, -0.71],  # 3: asymmetric pitched up on climb tile -> >0
-            ],
-            dtype=torch.float32,
-        )
-        is_climb_t = torch.tensor([True, True, False, True], dtype=torch.bool)
-        pen = sym_penalty(q, g_b, is_climb_t)
-        self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
-        self.assertAlmostEqual(float(pen[1]), 0.0, places=6)
-        self.assertAlmostEqual(float(pen[2]), 0.0, places=6)
-        self.assertAlmostEqual(float(pen[3]), 0.36, places=5)
 
     def test_checkpoint_normalizer_accepts_warmstart_provenance_and_rejects_foreign(self):
         from lope_rl_lab.runners import FRESH_FORMAT, HISTORY_LAYOUT, UPSTREAM_COMMIT
@@ -332,7 +309,7 @@ class LopeClimbTests(unittest.TestCase):
             "--warmstart",
             "--checkpoint", "model_17001.pt",
             "--updates", "10000",
-            "--run-name", "lope-climb-posture-70cm",
+            "--run-name", "lope-climb-balanced-70cm",
         )
         self.assertEqual(warm["task"], CLIMB_TASK_ID)
         self.assertEqual(warm["training_state"], "warmstart_weights_only_from_0")

@@ -1,9 +1,10 @@
-"""Posture-first regularization terms for blind high-platform climbing (zero climb-hacking rewards)."""
+"""Balanced elevation progress and posture regularization for blind high-platform climbing."""
 from __future__ import annotations
 
 import torch
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 
+from lope_rl_lab.assets.lope_cfg import STANDING_HEIGHT_M
 from lope_rl_lab.tasks.climb.config import (
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_SUMMIT_CLEARANCE_M,
@@ -57,6 +58,17 @@ def env_target_climb_height(env) -> torch.Tensor:
     return torch.where(col_is_climb[types], heights, torch.zeros_like(heights))
 
 
+def climb_height_progress(env) -> torch.Tensor:
+    """Gentle elevation progress ``clamp(dz / H, 0, 1.0)`` on climb tiles (strictly capped at 1.0)."""
+    target_h = env_target_climb_height(env)
+    is_climb = target_h > 0.05
+    robot = env.scene["robot"]
+    dz = tensor(robot.data.root_pos_w)[:, 2] - (env.scene.env_origins[:, 2] + STANDING_HEIGHT_M)
+    upright = (-tensor(robot.data.projected_gravity_b)[:, 2]) > 0.0
+    frac = torch.clamp(dz / torch.clamp(target_h, min=0.10), min=0.0, max=1.0)
+    return torch.where(is_climb & upright, frac, torch.zeros_like(frac))
+
+
 def body_roll_l2(env, asset_cfg) -> torch.Tensor:
     """Penalize lateral body roll (``g_y^2``) everywhere while leaving sagittal pitch free for climbing."""
     robot = env.scene[asset_cfg.name]
@@ -102,37 +114,9 @@ def flat_or_summit_base_height_l2(
     return torch.where(on_non_climb | on_summit, penalty, torch.zeros_like(penalty))
 
 
-def compute_bilateral_symmetry_penalty(joint_pos_12, projected_gravity_b, is_climb_tile):
-    """Pure tensor/array helper for bilateral thigh/calf mirror symmetry during pitched climbs.
-
-    Expects canonical ``JOINT_NAMES`` order:
-    ``(fr_hip, fr_thigh, fr_calf, fl_hip, fl_thigh, fl_calf, rr_hip, rr_thigh, rr_calf, rl_hip, rl_thigh, rl_calf)``.
-    Because left thigh/calf axes are negated in Lope's URDF, exact mirror symmetry satisfies
-    ``q_right + q_left == 0``. Active only when pitched up on climb tiles so flat/stair trotting is untouched.
-    """
-    pitch_mag = torch.abs(projected_gravity_b[:, 0])
-    gate = torch.clamp((pitch_mag - 0.25) / 0.25, min=0.0, max=1.0)
-    front_thigh = joint_pos_12[:, 1] + joint_pos_12[:, 4]
-    front_calf = joint_pos_12[:, 2] + joint_pos_12[:, 5]
-    rear_thigh = joint_pos_12[:, 7] + joint_pos_12[:, 10]
-    rear_calf = joint_pos_12[:, 8] + joint_pos_12[:, 11]
-    asym = front_thigh.square() + front_calf.square() + rear_thigh.square() + rear_calf.square()
-    return torch.where(is_climb_tile, gate * asym, torch.zeros_like(asym))
-
-
-def climb_bilateral_symmetry_l2(env, asset_cfg) -> torch.Tensor:
-    """Encourage symmetric front-pair and rear-pair leg drive when rearing/vaulting a platform."""
-    robot = env.scene[asset_cfg.name]
-    q = tensor(robot.data.joint_pos)[:, asset_cfg.joint_ids]
-    g_b = tensor(robot.data.projected_gravity_b)
-    is_climb = env_target_climb_height(env) > 0.05
-    return compute_bilateral_symmetry_penalty(q, g_b, is_climb)
-
-
 __all__ = [
     "body_roll_l2",
-    "climb_bilateral_symmetry_l2",
-    "compute_bilateral_symmetry_penalty",
+    "climb_height_progress",
     "env_target_climb_height",
     "flat_or_summit_base_height_l2",
     "flat_or_summit_orientation_l2",

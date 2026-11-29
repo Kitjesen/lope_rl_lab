@@ -1,25 +1,22 @@
-"""Pure-Python constants for posture-first Lope blind high-platform climbing (10 cm -> 70 cm)."""
+"""Pure-Python constants for balanced posture-aware Lope blind high-platform climbing (10 cm -> 70 cm)."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
 
 CLIMB_EPISODE_LENGTH_S = 20.0
 CLIMB_RESAMPLING_TIME_S = 8.0
-# Fine-grained 25-row height curriculum: 10 cm -> 70 cm in exact 2.5 cm increments
-# (10.0, 12.5, 15.0, ..., 67.5, 70.0 cm) so clean climbing emerges naturally from
-# velocity tracking + posture regularization without climb-hacking rewards.
+# Fine-grained 25-row height curriculum: 10 cm -> 70 cm in exact 2.5 cm increments.
 CLIMB_NUM_ROWS = 25
 CLIMB_NUM_COLS = 16
 CLIMB_HEIGHT_RANGE_M = (0.10, 0.70)
 CLIMB_TEACHER_ENV_RATIO = 0.5
-# Keep exploration noise tight so motions stay crisp and natural instead of bouncy.
-CLIMB_ENTROPY_COEF = 0.003
+# Balanced exploration matching 9-terrain locomotion (neither blows up to 1.65 nor freezes at 0.22).
+CLIMB_ENTROPY_COEF = 0.005
 
-# Allow clean sagittal rearing (~85 deg) against tall walls while rejecting sideways rolls / flips.
-CLIMB_BAD_ORIENTATION_LIMIT_RAD = 1.65
+# Allow clean sagittal rearing (~85 deg) with small bounce margin while rejecting flips/rolls.
+CLIMB_BAD_ORIENTATION_LIMIT_RAD = 1.85
 
-# Teacher height scanner shifted +0.35 m forward (still 17x11=187 rays, symmetric in Y)
-# so Teacher sees 1.15 m ahead while Critic dim stays 275-D.
+# Teacher height scanner shifted +0.35 m forward (still 17x11=187 rays, symmetric in Y).
 CLIMB_HEIGHT_SCAN_OFFSET_X = 0.35
 
 CLIMB_TERRAIN = {
@@ -62,30 +59,32 @@ CLIMB_ZERO_COMMAND_CURRICULUM = {
     "end_value": 0.10,
 }
 
-# Posture-first, minimal-reward recipe:
-# Zero climb-specific Z/ratchet/front-reach/summit hacks. Only standard velocity tracking
-# paired with strong posture, symmetry, smoothness, and non-foot contact regularization.
+# Balanced recipe:
+# - Primary task stays standard velocity tracking (2.0 + 1.0).
+# - Single gentle elevation progress (+0.8, strictly capped at 1.0 -> zero overshoot leaping)
+#   so pure-blind Student prefers climbing up over sidestepping along walls.
+# - No ratchet spike, no +4.0 summit bonus, no front_reach hack, no bilateral symmetry custom term,
+#   and no feet_stumble deadlock on blind wall contact.
 CLIMB_TRACK_LIN_WEIGHT = 2.0
 CLIMB_TRACK_YAW_WEIGHT = 1.0
-CLIMB_BODY_ROLL_WEIGHT = -2.5
-CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -1.0
-CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -10.0
-CLIMB_BILATERAL_SYMMETRY_WEIGHT = -0.15
-CLIMB_ANG_VEL_XY_WEIGHT = -0.05
-CLIMB_JOINT_TORQUE_WEIGHT = -5.0e-5
-CLIMB_JOINT_ACC_WEIGHT = -2.5e-7
-CLIMB_JOINT_POWER_WEIGHT = -1.5e-5
+CLIMB_HEIGHT_PROGRESS_WEIGHT = 0.8
+CLIMB_BODY_ROLL_WEIGHT = -2.0
+CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -0.8
+CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -8.0
+CLIMB_ANG_VEL_XY_WEIGHT = -0.04
+CLIMB_JOINT_TORQUE_WEIGHT = -4.0e-5
+CLIMB_JOINT_ACC_WEIGHT = -2.0e-7
+CLIMB_JOINT_POWER_WEIGHT = -1.2e-5
 CLIMB_JOINT_POS_LIMITS_WEIGHT = -2.0
-CLIMB_ACTION_RATE_WEIGHT = -0.015
-CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.015
-CLIMB_FEET_SLIDE_WEIGHT = -0.10
-CLIMB_FEET_STUMBLE_WEIGHT = -0.15
-CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 10.0
-CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.60
-CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 20.0
-CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -1.50
-CLIMB_HIP_POS_WEIGHT = -0.12
-CLIMB_JOINT_POS_WEIGHT = -0.025
+CLIMB_ACTION_RATE_WEIGHT = -0.012
+CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.012
+CLIMB_FEET_SLIDE_WEIGHT = -0.08
+CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 25.0
+CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.15
+CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
+CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
+CLIMB_HIP_POS_WEIGHT = -0.10
+CLIMB_JOINT_POS_WEIGHT = -0.015
 
 # Curriculum promotion/demotion fractions of target platform height H.
 CLIMB_PROMOTE_HEIGHT_RATIO = 0.85

@@ -1,4 +1,4 @@
-"""Posture-first blind high-platform climbing task (10 cm -> 70 cm) on locked 14S RS02 Lope hardware."""
+"""Balanced posture-aware blind high-platform climbing task (10 cm -> 70 cm) on locked 14S RS02 Lope hardware."""
 import isaaclab.sim as sim_utils
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 from isaaclab.envs import ManagerBasedRLEnvCfg
@@ -28,13 +28,12 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
-    CLIMB_BILATERAL_SYMMETRY_WEIGHT,
     CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_EPISODE_LENGTH_S,
     CLIMB_FEET_SLIDE_WEIGHT,
-    CLIMB_FEET_STUMBLE_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
+    CLIMB_HEIGHT_PROGRESS_WEIGHT,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
     CLIMB_HIP_POS_WEIGHT,
     CLIMB_JOINT_ACC_WEIGHT,
@@ -51,15 +50,13 @@ from lope_rl_lab.tasks.climb.config import (
 from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
 from lope_rl_lab.tasks.climb.mdp.rewards import (
     body_roll_l2,
-    climb_bilateral_symmetry_l2,
+    climb_height_progress,
     flat_or_summit_base_height_l2,
     flat_or_summit_orientation_l2,
 )
 from lope_rl_lab.tasks.climb.terrain_cfg import LopeTerrainImporterCfg, climb_terrain_cfg
 from lope_rl_lab.tasks.locomotion.config import (
     DECIMATION,
-    FEET_STUMBLE_FORCE_RATIO,
-    FEET_STUMBLE_MIN_XY_N,
     HEIGHT_SCAN_X,
     HEIGHT_SCAN_Y,
     HIP_STAND_STILL_SCALE,
@@ -71,7 +68,7 @@ from lope_rl_lab.tasks.locomotion.config import (
 from lope_rl_lab.tasks.locomotion.env_cfg import EventsCfg, ObservationsCfg, configure_playback
 from lope_rl_lab.tasks.locomotion.mdp.events import configure_randomization
 from lope_rl_lab.tasks.locomotion.mdp.observations import NoisyPolicyFrame
-from lope_rl_lab.tasks.locomotion.mdp.rewards import feet_slide, feet_stumble
+from lope_rl_lab.tasks.locomotion.mdp.rewards import feet_slide
 from lope_rl_lab.tasks.locomotion.scene_cfg import ActionsCfg, SceneCfg, actions_cfg
 
 ROBOT = SceneEntityCfg("robot")
@@ -87,7 +84,7 @@ HEIGHT_SENSOR = SceneEntityCfg("height_scanner")
 
 @configclass
 class ClimbRewardsCfg:
-    """Minimal velocity-tracking task reward + strong posture, symmetry, and smoothness regularization."""
+    """Velocity tracking + single capped elevation progress + clean posture guardrails."""
 
     track_lin_vel_xy_exp = RewardTermCfg(
         func=go2_rewards.track_lin_vel_xy_exp,
@@ -98,6 +95,10 @@ class ClimbRewardsCfg:
         func=go2_rewards.track_ang_vel_z_exp,
         weight=CLIMB_TRACK_YAW_WEIGHT,
         params={"command_name": "base_velocity", "std": TRACK_YAW_STD},
+    )
+    climb_height_progress = RewardTermCfg(
+        func=climb_height_progress,
+        weight=CLIMB_HEIGHT_PROGRESS_WEIGHT,
     )
     body_roll_l2 = RewardTermCfg(
         func=body_roll_l2,
@@ -119,11 +120,6 @@ class ClimbRewardsCfg:
             "x_range": HEIGHT_SCAN_X,
             "y_range": HEIGHT_SCAN_Y,
         },
-    )
-    climb_bilateral_symmetry_l2 = RewardTermCfg(
-        func=climb_bilateral_symmetry_l2,
-        weight=CLIMB_BILATERAL_SYMMETRY_WEIGHT,
-        params={"asset_cfg": LEGS},
     )
     ang_vel_xy_l2 = RewardTermCfg(
         func=go2_rewards.ang_vel_xy_l2,
@@ -164,15 +160,6 @@ class ClimbRewardsCfg:
         weight=CLIMB_FEET_SLIDE_WEIGHT,
         params={"sensor_cfg": FOOT_CONTACTS, "asset_cfg": FEET},
     )
-    feet_stumble = RewardTermCfg(
-        func=feet_stumble,
-        weight=CLIMB_FEET_STUMBLE_WEIGHT,
-        params={
-            "sensor_cfg": FOOT_CONTACTS,
-            "force_ratio": FEET_STUMBLE_FORCE_RATIO,
-            "min_xy_force": FEET_STUMBLE_MIN_XY_N,
-        },
-    )
     leg_undesired_contacts = RewardTermCfg(
         func=go2_rewards.undesired_contacts,
         weight=CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
@@ -206,7 +193,7 @@ class ClimbRewardsCfg:
 
 @configclass
 class ClimbTerminationsCfg:
-    """Allow clean sagittal rearing; terminate on timeout or roll/flip beyond 95 deg."""
+    """Allow clean sagittal rearing; terminate on timeout or roll/flip beyond 106 deg."""
 
     time_out = TerminationTermCfg(func=lab_mdp.time_out, time_out=True)
     bad_orientation = TerminationTermCfg(
@@ -225,7 +212,7 @@ class ClimbCurriculumCfg:
 
 @configclass
 class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
-    """12-DoF posture-first blind high-platform climbing task (10 cm -> 70 cm) on 450-D/275-D contract."""
+    """12-DoF balanced posture-aware blind high-platform climbing task (10 cm -> 70 cm)."""
 
     scene = SceneCfg(num_envs=NUM_ENVS, env_spacing=0.5, lazy_sensor_update=False)
     observations = ObservationsCfg()
@@ -240,7 +227,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_posture_10_70cm_v2"
+    lope_terrain_schema: str = "lope_climb_balanced_10_70cm_v3"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):
