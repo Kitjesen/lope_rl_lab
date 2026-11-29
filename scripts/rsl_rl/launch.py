@@ -23,6 +23,7 @@ if str(_EXTENSION_SOURCE) not in sys.path:
     sys.path.insert(0, str(_EXTENSION_SOURCE))
 
 from lope_rl_lab.assets.contract import packaged_urdf
+from lope_rl_lab.tasks.climb.config import CLIMB_TASK_ID
 from lope_rl_lab.tasks.locomotion.config import CUMULATIVE_UPDATES, TASK_ID, TERRAIN
 
 
@@ -33,11 +34,16 @@ def main():
         sys.path.insert(0, str(extension_source))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("train", "play"))
-    parser.add_argument("--task", default=TASK_ID, choices=(TASK_ID,))
+    parser.add_argument("--task", default=TASK_ID, choices=(TASK_ID, CLIMB_TASK_ID))
     parser.add_argument("--go2-root", type=Path, default=project / "upstream" / "go2_rl_lab")
     parser.add_argument("--urdf", type=Path, default=packaged_urdf())
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--warmstart",
+        action="store_true",
+        help="Load neural weights only from --checkpoint and reset optimizers/curriculum to iter 0",
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-name", default="")
     parser.add_argument("--usd-cache", type=Path, default=project / "generated" / "lope_usd")
@@ -51,6 +57,7 @@ def main():
         choices=(
             "mixed", "flat", "wave", "slope_up", "slope_down", "rough_slope",
             "stairs_up", "stairs_down", "obstacles", "small_squares",
+            "box_ring_up", "stepped_high_platform",
         ),
         help="Playback scene selection; does not change the training curriculum",
     )
@@ -61,17 +68,21 @@ def main():
     if args.level is not None and not 0 <= args.level < rows:
         parser.error(f"--level must be 0..{rows - 1}")
     if args.num_envs is not None and (args.num_envs < 4 or args.num_envs % 4):
-        parser.error("num-envs must be a positive multiple of four for the 75/25 teacher/student split")
+        parser.error("num-envs must be a positive multiple of four for the teacher/student split")
     if args.mode == "train" and (args.updates is None or not 1 <= args.updates <= CUMULATIVE_UPDATES):
         parser.error(f"Training requires --updates in [1,{CUMULATIVE_UPDATES}]")
     if args.mode == "play" and args.updates is not None:
         parser.error("--updates only applies to training")
     if args.mode == "play" and args.checkpoint is None:
         parser.error("Playback requires --checkpoint")
+    if args.resume and args.warmstart:
+        parser.error("--resume and --warmstart are mutually exclusive")
     if args.resume and (args.mode != "train" or args.checkpoint is None):
         parser.error("--resume requires training and an explicit --checkpoint")
-    if args.mode == "train" and args.checkpoint is not None and not args.resume:
-        parser.error("Fresh training loads no checkpoint; use --resume for a Lope checkpoint")
+    if args.warmstart and (args.mode != "train" or args.checkpoint is None):
+        parser.error("--warmstart requires training and an explicit --checkpoint")
+    if args.mode == "train" and args.checkpoint is not None and not (args.resume or args.warmstart):
+        parser.error("Fresh training loads no checkpoint; use --resume or --warmstart for a Lope checkpoint")
     if args.mode != "play" and (args.terrain is not None or args.level is not None):
         parser.error("--terrain and --level are playback-only")
     if args.video_length < 1:
@@ -94,7 +105,7 @@ def main():
         upstream_args += ["--checkpoint", str(checkpoint)]
     if args.mode == "train":
         upstream_args += ["--max_iterations", str(args.updates), "--logger", "tensorboard", "--seed", str(args.seed)]
-        if args.resume:
+        if args.resume or args.warmstart:
             upstream_args += ["--resume"]
         if args.run_name:
             upstream_args += ["--run_name", args.run_name]
@@ -121,6 +132,7 @@ def main():
         "play_output": str(play_output) if play_output else None,
         "training_state": (
             "playback" if args.mode == "play"
+            else "warmstart_weights_only_from_0" if args.warmstart
             else "lope_resume_with_episode_reset" if args.resume
             else "fresh_random_initialization_from_0"
         ),
@@ -154,6 +166,10 @@ def main():
     os.environ["LOPE_USD_CACHE"] = str(args.usd_cache.resolve())
     os.environ["LOPE_RUN_MODE"] = args.mode
     os.environ["LOPE_SEED"] = str(args.seed)
+    if args.warmstart:
+        os.environ["LOPE_WARMSTART_WEIGHTS_ONLY"] = "1"
+    else:
+        os.environ.pop("LOPE_WARMSTART_WEIGHTS_ONLY", None)
     os.environ.pop("NEWPOSE_URDF", None)
     if args.mode == "play":
         os.environ["LOPE_EVAL_TERRAIN"] = args.terrain or "mixed"
@@ -164,6 +180,7 @@ def main():
     os.chdir(project)
     from isaacsim.asset.importer.urdf import URDFImporter  # noqa: F401
     import lope_rl_lab.tasks.locomotion  # noqa: F401
+    import lope_rl_lab.tasks.climb  # noqa: F401
     if args.mode == "play":
         from rsl_rl import utils as rsl_utils
         import yaml

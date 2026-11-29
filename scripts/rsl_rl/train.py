@@ -96,6 +96,7 @@ if args_cli.video:
     video_utils.configure_video_writer()
 
 import lope_rl_lab.tasks.locomotion  # noqa: F401
+import lope_rl_lab.tasks.climb  # noqa: F401
 
 try:
     import go2_rl_lab.tasks  # noqa: F401
@@ -221,13 +222,17 @@ def train(env_cfg: ManagerBasedRLEnvCfg, agent_cfg: RslRlBaseRunnerCfg, log_dir:
             print(f"[INFO]: Loading model checkpoint from: {resume_path}")
             # load previously trained model
             runner.load(resume_path)
-            # iteration-based curriculum continue instead of restarting.
-            completed_iterations = runner.current_learning_iteration + 1
-            env.unwrapped.common_step_counter = completed_iterations * agent_cfg.num_steps_per_env
-            print(
-                "[INFO]: Restored environment curriculum progress: "
-                f"iteration={completed_iterations}, common_step_counter={env.unwrapped.common_step_counter}"
-            )
+            if os.environ.get("LOPE_WARMSTART_WEIGHTS_ONLY") == "1":
+                env.unwrapped.common_step_counter = 0
+                print("[INFO]: Warm-start weights only: curriculum step counter reset to 0")
+            else:
+                # iteration-based curriculum continue instead of restarting.
+                completed_iterations = runner.current_learning_iteration + 1
+                env.unwrapped.common_step_counter = completed_iterations * agent_cfg.num_steps_per_env
+                print(
+                    "[INFO]: Restored environment curriculum progress: "
+                    f"iteration={completed_iterations}, common_step_counter={env.unwrapped.common_step_counter}"
+                )
 
         # dump the configuration into log-directory
         dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)

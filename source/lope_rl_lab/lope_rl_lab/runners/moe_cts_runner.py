@@ -66,11 +66,31 @@ class LopeMoeCtsRunner(MoeCtsRunner):
         super().__init__(env, train_cfg, log_dir, device)
 
     def load(self, path, load_optimizer=True, map_location=None):
-        if os.environ.get("LOPE_RUN_MODE") == "play":
+        warmstart = os.environ.get("LOPE_WARMSTART_WEIGHTS_ONLY") == "1"
+        if os.environ.get("LOPE_RUN_MODE") == "play" or warmstart:
             load_optimizer = False
         saved = load_checkpoint(path, self.critic_dim, map_location or self.device)
         validate_for_algorithm(saved, self.alg)
         raw_env = getattr(self.env, "unwrapped", self.env)
+        if warmstart:
+            for key in ("robot", "urdf_sha256", "network"):
+                if self._training_contract.get(key) != saved["training_contract"].get(key):
+                    raise ValueError(f"Lope warmstart mismatch on locked field: {key}")
+            infos = super()._load_checkpoint_state(saved, load_optimizer=False)
+            self.completed_updates = 0
+            self.current_learning_iteration = 0
+            self._checkpoint_loaded = True
+            self._resume_course_pending = False
+            self._allow_origin_migration = False
+            self._environment_state = None
+            self._compat_provenance["initialization"] = "warmstart_weights_only"
+            self._compat_provenance["warmstart_source_updates"] = int(saved["completed_updates"])
+            self._compat_provenance["warmstart_source_contract_sha256"] = saved["training_contract"].get("sha256")
+            print(
+                f"[INFO] Warm-started Lope weights only from iter {int(saved['completed_updates'])} "
+                f"(optimizers and curriculum reset to 0)"
+            )
+            return infos
         if load_optimizer:
             allow_migration = os.environ.get("LOPE_ALLOW_CONTRACT_MIGRATION") == "1"
             if self._training_contract != saved["training_contract"]:

@@ -1,0 +1,70 @@
+"""Climb-focused velocity command with per-episode max elevation progress tracking."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import torch
+from isaaclab.utils import configclass
+
+from lope_rl_lab.assets.lope_cfg import STANDING_HEIGHT_M
+from lope_rl_lab.tasks.climb.config import (
+    CLIMB_COMMAND_RANGE_CURRICULUM,
+    CLIMB_INITIAL_RANGES,
+    CLIMB_RESAMPLING_TIME_S,
+    CLIMB_TERRAIN_MAX_COMMANDS,
+    CLIMB_ZERO_COMMAND_CURRICULUM,
+)
+from lope_rl_lab.tasks.locomotion.commands_cfg import LopeVelCommand, LopeVelCommandCfg
+
+
+class LopeClimbVelCommand(LopeVelCommand):
+    """Extends LopeVelCommand with per-episode peak climb height tracking for climb curricula."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.max_z_gain = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+
+    def reset(self, env_ids: Sequence[int] | slice | None = None):
+        if env_ids is None or isinstance(env_ids, slice):
+            resolved = torch.arange(self.num_envs, device=self.device)[env_ids or slice(None)]
+        else:
+            resolved = env_ids
+        self.max_z_gain[resolved] = 0.0
+        return super().reset(env_ids)
+
+    def _update_command(self):
+        super()._update_command()
+        root_z = self.robot.data.root_pos_w.torch[:, 2]
+        origin_z = self._env.scene.env_origins[:, 2]
+        z_gain = torch.clamp(root_z - (origin_z + STANDING_HEIGHT_M), min=0.0)
+        self.max_z_gain = torch.maximum(self.max_z_gain, z_gain)
+
+
+@configclass
+class LopeClimbVelCommandCfg(LopeVelCommandCfg):
+    class_type: type = LopeClimbVelCommand
+
+
+def lope_climb_velocity_command_cfg() -> LopeClimbVelCommandCfg:
+    """Build velocity command config focused on forward wall approach and stable top-deck hold."""
+    cfg = LopeClimbVelCommandCfg()
+    cfg.ranges.lin_vel_x = CLIMB_INITIAL_RANGES["lin_vel_x"]
+    cfg.ranges.lin_vel_y = CLIMB_INITIAL_RANGES["lin_vel_y"]
+    cfg.ranges.ang_vel_yaw = CLIMB_INITIAL_RANGES["ang_vel_yaw"]
+    cfg.command_range_curriculum = [dict(stage) for stage in CLIMB_COMMAND_RANGE_CURRICULUM]
+    cfg.limit_vel_curriculum = []
+    cfg.limit_vel_prob = 0.0
+    cfg.limit_vel_hold_prob = 0.0
+    cfg.terrain_max_command_ranges = {
+        name: dict(axes) for name, axes in CLIMB_TERRAIN_MAX_COMMANDS.items()
+    }
+    cfg.command_clip_rules = []
+    cfg.zero_command_curriculum = dict(CLIMB_ZERO_COMMAND_CURRICULUM)
+    cfg.resampling_time = CLIMB_RESAMPLING_TIME_S
+    cfg.resampling_time_range = (CLIMB_RESAMPLING_TIME_S, CLIMB_RESAMPLING_TIME_S)
+    return cfg
+
+
+@configclass
+class ClimbCommandsCfg:
+    base_velocity = lope_climb_velocity_command_cfg()

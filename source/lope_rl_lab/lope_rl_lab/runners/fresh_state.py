@@ -35,6 +35,17 @@ SOURCE_FILES = (
 )
 
 
+CLIMB_SOURCE_FILES = (
+    "tasks/climb/config.py",
+    "tasks/climb/env_cfg.py",
+    "tasks/climb/commands_cfg.py",
+    "tasks/climb/terrain_cfg.py",
+    "tasks/climb/agents/rsl_rl_moe_cts_cfg.py",
+    "tasks/climb/mdp/rewards.py",
+    "tasks/climb/mdp/curriculums.py",
+)
+
+
 def canonical_configuration(value):
     if isinstance(value, dict):
         if all(isinstance(key, str) for key in value):
@@ -83,8 +94,11 @@ def training_contract(env):
     asset = Path(scene["robot"]["spawn"]["asset_path"])
     selected["urdf_sha256"] = hashlib.sha256(asset.read_bytes()).hexdigest()
     package = Path(__file__).resolve().parents[1]
+    tracked = list(SOURCE_FILES)
+    if str(getattr(cfg, "lope_terrain_schema", "")).startswith("lope_climb_"):
+        tracked.extend(CLIMB_SOURCE_FILES)
     selected["task_source_sha256"] = {
-        name: hashlib.sha256((package / name).read_bytes()).hexdigest() for name in SOURCE_FILES
+        name: hashlib.sha256((package / name).read_bytes()).hexdigest() for name in tracked
     }
     canonical = json.dumps(canonical_configuration(selected), sort_keys=True, allow_nan=False)
     return {

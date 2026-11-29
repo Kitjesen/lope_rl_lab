@@ -1,0 +1,285 @@
+"""Pure-blind high-platform climbing task (15 cm -> 85 cm) on locked 14S RS02 Lope hardware."""
+import isaaclab.sim as sim_utils
+from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
+from isaaclab.envs import ManagerBasedRLEnvCfg
+from isaaclab.envs import mdp as lab_mdp
+from isaaclab.managers import (
+    CurriculumTermCfg,
+    RewardTermCfg,
+    SceneEntityCfg,
+    TerminationTermCfg,
+)
+from isaaclab.utils import configclass
+from isaaclab_newton.physics import MJWarpSolverCfg, NewtonCfg, NewtonCollisionPipelineCfg, NewtonShapeCfg
+
+from lope_rl_lab.assets.lope_cfg import (
+    ACTION_DIM,
+    BASE_HEIGHT_TARGET_M,
+    FOOT_BODIES,
+    JOINT_NAMES,
+    SPAWN_HEIGHT_M,
+    robot_cfg,
+)
+from lope_rl_lab.tasks.climb.commands_cfg import ClimbCommandsCfg
+from lope_rl_lab.tasks.climb.config import (
+    CLIMB_ACTION_RATE_WEIGHT,
+    CLIMB_ACTION_SMOOTHNESS_WEIGHT,
+    CLIMB_ANG_VEL_XY_WEIGHT,
+    CLIMB_BAD_ORIENTATION_LIMIT_RAD,
+    CLIMB_BASE_IMPACT_THRESHOLD_N,
+    CLIMB_BASE_IMPACT_WEIGHT,
+    CLIMB_EPISODE_LENGTH_S,
+    CLIMB_FEET_SLIDE_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
+    CLIMB_FRONT_REACH_WEIGHT,
+    CLIMB_HEIGHT_PROGRESS_WEIGHT,
+    CLIMB_HEIGHT_SCAN_OFFSET_X,
+    CLIMB_HIP_POS_WEIGHT,
+    CLIMB_JOINT_ACC_WEIGHT,
+    CLIMB_JOINT_POS_LIMITS_WEIGHT,
+    CLIMB_JOINT_POS_WEIGHT,
+    CLIMB_JOINT_POWER_WEIGHT,
+    CLIMB_JOINT_TORQUE_WEIGHT,
+    CLIMB_LEG_IMPACT_THRESHOLD_N,
+    CLIMB_LEG_IMPACT_WEIGHT,
+    CLIMB_ON_PLATFORM_BONUS_WEIGHT,
+    CLIMB_TERRAIN,
+    CLIMB_TRACK_LIN_WEIGHT,
+    CLIMB_TRACK_YAW_WEIGHT,
+)
+from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
+from lope_rl_lab.tasks.climb.mdp.rewards import (
+    climb_height_progress,
+    flat_or_summit_base_height_l2,
+    hard_impact_contacts,
+    on_high_platform_bonus,
+    wall_climb_front_reach,
+)
+from lope_rl_lab.tasks.climb.terrain_cfg import LopeTerrainImporterCfg, climb_terrain_cfg
+from lope_rl_lab.tasks.locomotion.config import (
+    DECIMATION,
+    HEIGHT_SCAN_X,
+    HEIGHT_SCAN_Y,
+    HIP_STAND_STILL_SCALE,
+    NUM_ENVS,
+    PHYSICS_DT_S,
+    TRACK_LIN_STD,
+    TRACK_YAW_STD,
+)
+from lope_rl_lab.tasks.locomotion.env_cfg import EventsCfg, ObservationsCfg, configure_playback
+from lope_rl_lab.tasks.locomotion.mdp.events import configure_randomization
+from lope_rl_lab.tasks.locomotion.mdp.observations import NoisyPolicyFrame
+from lope_rl_lab.tasks.locomotion.mdp.rewards import feet_slide
+from lope_rl_lab.tasks.locomotion.scene_cfg import ActionsCfg, SceneCfg, actions_cfg
+
+LEGS = SceneEntityCfg("robot", joint_names=list(JOINT_NAMES), preserve_order=True)
+HIPS = SceneEntityCfg("robot", joint_names=[".*_hip_joint"])
+THIGH_CALF = SceneEntityCfg("robot", joint_names=[".*_(thigh|calf)_joint"])
+FEET = SceneEntityCfg("robot", body_names=list(FOOT_BODIES), preserve_order=True)
+FRONT_FEET = SceneEntityCfg("robot", body_names=["fr_foot_Link", "fl_foot_Link"], preserve_order=True)
+FOOT_CONTACTS = SceneEntityCfg("contact_forces", body_names=list(FOOT_BODIES), preserve_order=True)
+LEG_CONTACTS = SceneEntityCfg("contact_forces", body_names=[".*_(thigh|calf)_Link"])
+BASE_CONTACT = SceneEntityCfg("contact_forces", body_names=["base_link"])
+HEIGHT_SENSOR = SceneEntityCfg("height_scanner")
+
+
+@configclass
+class ClimbRewardsCfg:
+    track_lin_vel_xy_exp = RewardTermCfg(
+        func=go2_rewards.track_lin_vel_xy_exp,
+        weight=CLIMB_TRACK_LIN_WEIGHT,
+        params={"command_name": "base_velocity", "std": TRACK_LIN_STD},
+    )
+    track_ang_vel_z_exp = RewardTermCfg(
+        func=go2_rewards.track_ang_vel_z_exp,
+        weight=CLIMB_TRACK_YAW_WEIGHT,
+        params={"command_name": "base_velocity", "std": TRACK_YAW_STD},
+    )
+    climb_height_progress = RewardTermCfg(
+        func=climb_height_progress,
+        weight=CLIMB_HEIGHT_PROGRESS_WEIGHT,
+    )
+    on_high_platform_bonus = RewardTermCfg(
+        func=on_high_platform_bonus,
+        weight=CLIMB_ON_PLATFORM_BONUS_WEIGHT,
+    )
+    wall_climb_front_reach = RewardTermCfg(
+        func=wall_climb_front_reach,
+        weight=CLIMB_FRONT_REACH_WEIGHT,
+        params={"asset_cfg": FRONT_FEET},
+    )
+    flat_or_summit_base_height_l2 = RewardTermCfg(
+        func=flat_or_summit_base_height_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
+        params={
+            "target_height": BASE_HEIGHT_TARGET_M,
+            "asset_cfg": SceneEntityCfg("robot"),
+            "sensor_cfg": HEIGHT_SENSOR,
+            "x_range": HEIGHT_SCAN_X,
+            "y_range": HEIGHT_SCAN_Y,
+        },
+    )
+    ang_vel_xy_l2 = RewardTermCfg(
+        func=go2_rewards.ang_vel_xy_l2,
+        weight=CLIMB_ANG_VEL_XY_WEIGHT,
+    )
+    joint_torques_l2 = RewardTermCfg(
+        func=lab_mdp.joint_torques_l2,
+        weight=CLIMB_JOINT_TORQUE_WEIGHT,
+        params={"asset_cfg": LEGS},
+    )
+    joint_acc_l2 = RewardTermCfg(
+        func=go2_rewards.clipped_joint_acc_l2,
+        weight=CLIMB_JOINT_ACC_WEIGHT,
+        params={"asset_cfg": LEGS, "max_penalty": 1.0e8},
+    )
+    joint_power = RewardTermCfg(
+        func=go2_rewards.joint_power,
+        weight=CLIMB_JOINT_POWER_WEIGHT,
+        params={"asset_cfg": LEGS},
+    )
+    joint_pos_limits = RewardTermCfg(
+        func=lab_mdp.joint_pos_limits,
+        weight=CLIMB_JOINT_POS_LIMITS_WEIGHT,
+        params={"asset_cfg": LEGS},
+    )
+    action_rate_l2 = RewardTermCfg(
+        func=go2_rewards.clipped_action_rate_l2,
+        weight=CLIMB_ACTION_RATE_WEIGHT,
+        params={"max_penalty": 20.0},
+    )
+    action_smoothness_l2 = RewardTermCfg(
+        func=go2_rewards.clipped_action_smoothness_l2,
+        weight=CLIMB_ACTION_SMOOTHNESS_WEIGHT,
+        params={"max_penalty": 50.0},
+    )
+    feet_slide = RewardTermCfg(
+        func=feet_slide,
+        weight=CLIMB_FEET_SLIDE_WEIGHT,
+        params={"sensor_cfg": FOOT_CONTACTS, "asset_cfg": FEET},
+    )
+    leg_hard_impact = RewardTermCfg(
+        func=hard_impact_contacts,
+        weight=CLIMB_LEG_IMPACT_WEIGHT,
+        params={"threshold": CLIMB_LEG_IMPACT_THRESHOLD_N, "sensor_cfg": LEG_CONTACTS},
+    )
+    base_hard_impact = RewardTermCfg(
+        func=hard_impact_contacts,
+        weight=CLIMB_BASE_IMPACT_WEIGHT,
+        params={"threshold": CLIMB_BASE_IMPACT_THRESHOLD_N, "sensor_cfg": BASE_CONTACT},
+    )
+    hip_pos_penalty_l1 = RewardTermCfg(
+        func=go2_rewards.joint_pos_penalty_l1,
+        weight=CLIMB_HIP_POS_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": HIPS,
+            "stand_still_scale": HIP_STAND_STILL_SCALE,
+            "stand_cmd_idxs": [1, 2],
+        },
+    )
+    joint_pos_penalty_l1 = RewardTermCfg(
+        func=go2_rewards.joint_pos_penalty_l1,
+        weight=CLIMB_JOINT_POS_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": THIGH_CALF,
+            "stand_still_scale": HIP_STAND_STILL_SCALE,
+        },
+    )
+
+
+@configclass
+class ClimbTerminationsCfg:
+    """Allow chest/belly wall brushing during high climbs; terminate only on timeout or true flip."""
+
+    time_out = TerminationTermCfg(func=lab_mdp.time_out, time_out=True)
+    bad_orientation = TerminationTermCfg(
+        func=lab_mdp.bad_orientation,
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "limit_angle": CLIMB_BAD_ORIENTATION_LIMIT_RAD,
+        },
+    )
+
+
+@configclass
+class ClimbCurriculumCfg:
+    terrain_levels = CurriculumTermCfg(func=LopeClimbCurriculum)
+
+
+@configclass
+class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
+    """12-DoF blind high-platform climbing task (15 cm -> 85 cm) sharing Lope's 450-D/275-D contract."""
+
+    scene = SceneCfg(num_envs=NUM_ENVS, env_spacing=0.5, lazy_sensor_update=False)
+    observations = ObservationsCfg()
+    actions = ActionsCfg()
+    commands = ClimbCommandsCfg()
+    events = EventsCfg()
+    rewards = ClimbRewardsCfg()
+    terminations = ClimbTerminationsCfg()
+    curriculum = ClimbCurriculumCfg()
+    lope_history_layout: str = "frame_major_current_last"
+    lope_timeout_bootstrap: str = "terminal_observation"
+    lope_action_dim: int = ACTION_DIM
+    lope_robot: str = "lope_rs02_12dof"
+    compute_final_obs: bool = True
+    lope_terrain_schema: str = "lope_climb_high_platform_15_85cm_v1"
+    lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
+
+    def __post_init__(self):
+        self.scene.robot = robot_cfg()
+        self.scene.terrain = LopeTerrainImporterCfg(
+            prim_path="/World/ground",
+            terrain_type="generator",
+            terrain_generator=climb_terrain_cfg(),
+            max_init_terrain_level=CLIMB_TERRAIN["max_init_terrain_level"],
+            collision_group=-1,
+            visual_material=None,
+            physics_material=sim_utils.RigidBodyMaterialCfg(
+                friction_combine_mode="average",
+                restitution_combine_mode="average",
+                static_friction=1.0,
+                dynamic_friction=1.0,
+                restitution=0.0,
+            ),
+        )
+        self.scene.height_scanner.mesh_prim_paths = ["/World/ground/terrain/mesh"]
+        self.scene.height_scanner.offset.pos = (CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0, 20.0)
+        self.decimation = DECIMATION
+        self.episode_length_s = CLIMB_EPISODE_LENGTH_S
+        self.sim = sim_utils.SimulationCfg(
+            dt=PHYSICS_DT_S,
+            render_interval=DECIMATION,
+            use_newton_actuators=False,
+            physics=NewtonCfg(solver_cfg=MJWarpSolverCfg(use_mujoco_contacts=False), num_substeps=1),
+        )
+        self.sim.physics_material = self.scene.terrain.physics_material
+        self.sim.physics.collision_cfg = NewtonCollisionPipelineCfg(max_triangle_pairs=2_500_000)
+        self.sim.physics.solver_cfg.integrator = "implicitfast"
+        self.sim.physics.solver_cfg.nconmax = 128
+        self.sim.physics.default_shape_cfg = NewtonShapeCfg(margin=0.01)
+        self.actions = actions_cfg()
+        self.observations.policy.frame.func = NoisyPolicyFrame
+        self.observations.single_obs.frame.func = NoisyPolicyFrame
+        self.observations.policy.enable_corruption = True
+        self.observations.single_obs.enable_corruption = True
+        self.scene.contact_forces.update_period = self.sim.dt
+        self.scene.height_scanner.update_period = self.decimation * self.sim.dt
+        configure_randomization(self)
+        if self.scene.robot.init_state.pos[2] != SPAWN_HEIGHT_M:
+            raise ValueError("Lope must spawn at initial_root_height_m")
+
+
+@configclass
+class LopeClimbHighPlatformPlayEnvCfg(LopeClimbHighPlatformEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        configure_playback(self)
+        self.observations.policy.enable_corruption = False
+        self.observations.single_obs.enable_corruption = False
+        for name in vars(self.events):
+            if name.startswith("randomize_"):
+                setattr(self.events, name, None)
+        self.sim.physics.solver_cfg.body_com_buckets = None
