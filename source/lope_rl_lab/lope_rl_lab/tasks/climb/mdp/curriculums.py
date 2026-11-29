@@ -128,9 +128,9 @@ class LopeClimbCurriculum(TerrainLevelsVelGym):
                     climb_level_height_m(int(self._max_levels_reached[terrain_index].item()), num_rows) * 100.0,
                     device=env.device,
                 )
+                h40_plus_ratio = torch.mean((t_heights_cm >= 39.5).float())
                 h50_plus_ratio = torch.mean((t_heights_cm >= 49.5).float())
-                h70_plus_ratio = torch.mean((t_heights_cm >= 69.5).float())
-                h80_plus_ratio = torch.mean((t_heights_cm >= 79.5).float())
+                h60_plus_ratio = torch.mean((t_heights_cm >= 59.5).float())
                 reset_mask = terrain_mask[resolved_ids] & active_episode
                 if bool(reset_mask.any()):
                     batch_up = move_up[reset_mask].float().mean()
@@ -146,17 +146,17 @@ class LopeClimbCurriculum(TerrainLevelsVelGym):
                 mean_level = torch.tensor(-1.0, device=env.device)
                 mean_h_cm = torch.tensor(0.0, device=env.device)
                 max_h_cm = torch.tensor(0.0, device=env.device)
+                h40_plus_ratio = torch.tensor(0.0, device=env.device)
                 h50_plus_ratio = torch.tensor(0.0, device=env.device)
-                h70_plus_ratio = torch.tensor(0.0, device=env.device)
-                h80_plus_ratio = torch.tensor(0.0, device=env.device)
+                h60_plus_ratio = torch.tensor(0.0, device=env.device)
 
             statistics[f"{terrain_name}/mean_level"] = mean_level
             statistics[f"{terrain_name}/mean_height_cm"] = mean_h_cm
             statistics[f"{terrain_name}/max_level_reached"] = self._max_levels_reached[terrain_index]
             statistics[f"{terrain_name}/max_height_cm_reached"] = max_h_cm
+            statistics[f"{terrain_name}/h40_plus_ratio"] = h40_plus_ratio
             statistics[f"{terrain_name}/h50_plus_ratio"] = h50_plus_ratio
-            statistics[f"{terrain_name}/h70_plus_ratio"] = h70_plus_ratio
-            statistics[f"{terrain_name}/h80_plus_ratio"] = h80_plus_ratio
+            statistics[f"{terrain_name}/h60_plus_ratio"] = h60_plus_ratio
             statistics[f"{terrain_name}/up_rate"] = self._up_rate[terrain_index]
             statistics[f"{terrain_name}/down_rate"] = self._down_rate[terrain_index]
         return statistics

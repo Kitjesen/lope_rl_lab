@@ -1,19 +1,22 @@
-"""Exact watertight high-platform curriculum meshes (15 cm -> 85 cm) for Lope climb training."""
+"""Exact watertight high-platform curriculum meshes (10 cm -> 70 cm) + GB stairs for Lope."""
 from __future__ import annotations
 
 import copy
-from dataclasses import MISSING
 
 import numpy as np
 import trimesh
 import isaaclab.terrains as terrain_gen
 from go2_rl_lab.tasks.mixed.terrain import MESH_BASE_THICKNESS
-from go2_rl_lab.tasks.mixed.terrain_mesh import MixedMeshTerrainGenerator
+from go2_rl_lab.tasks.mixed.terrain_mesh import MIXED_MESH_TERRAIN_CFG
 from isaaclab.terrains import SubTerrainBaseCfg, TerrainGeneratorCfg
 from isaaclab.utils import configclass
 
 from lope_rl_lab.tasks.climb.config import CLIMB_HEIGHT_RANGE_M, CLIMB_TERRAIN
-from lope_rl_lab.tasks.locomotion.terrain_cfg import LopeTerrainImporterCfg
+from lope_rl_lab.tasks.locomotion.config import TERRAIN as LOCO_TERRAIN
+from lope_rl_lab.tasks.locomotion.terrain_cfg import (
+    LopeMixedMeshTerrainGenerator,
+    LopeTerrainImporterCfg,
+)
 
 
 def climb_level_height_m(
@@ -169,8 +172,8 @@ class SteppedHighPlatformTerrainCfg(SubTerrainBaseCfg):
     num_rows: int = CLIMB_TERRAIN["num_rows"]
 
 
-class LopeClimbTerrainGenerator(MixedMeshTerrainGenerator):
-    """Mixed mesh generator for Lope's 15 cm -> 85 cm high-platform climbing curriculum."""
+class LopeClimbTerrainGenerator(LopeMixedMeshTerrainGenerator):
+    """Mixed mesh generator for Lope's 10 cm -> 70 cm high-platform + GB stairs curriculum."""
 
     def _get_terrain_mesh(self, difficulty: float, cfg: SubTerrainBaseCfg):
         work_cfg = copy.deepcopy(cfg)
@@ -209,7 +212,15 @@ class LopeClimbTerrainGenerator(MixedMeshTerrainGenerator):
 
 
 def climb_terrain_cfg() -> TerrainGeneratorCfg:
-    """Build the 10-row (15 cm -> 85 cm) watertight high-platform curriculum generator."""
+    """Build the 25-row (10 cm -> 70 cm, 2.5 cm/step) watertight high-platform + stairs + flat generator."""
+    stairs_up = copy.deepcopy(MIXED_MESH_TERRAIN_CFG.sub_terrains["stairs_up"])
+    stairs_up.proportion = CLIMB_TERRAIN["stairs_up_proportion"]
+    stairs_up.step_height_range = LOCO_TERRAIN["stair_step_height_range"]
+    stairs_up.step_width = LOCO_TERRAIN["stair_step_width"]
+    stairs_up.step_width_range = LOCO_TERRAIN["stair_step_width_range"]
+    if hasattr(stairs_up, "convert_to_heightfield"):
+        stairs_up.convert_to_heightfield = False
+
     return TerrainGeneratorCfg(
         class_type=LopeClimbTerrainGenerator,
         size=CLIMB_TERRAIN["size"],
@@ -235,6 +246,7 @@ def climb_terrain_cfg() -> TerrainGeneratorCfg:
                 mid_tread_width=CLIMB_TERRAIN["mid_tread_width"],
                 num_rows=CLIMB_TERRAIN["num_rows"],
             ),
+            "stairs_up": stairs_up,
             "flat": terrain_gen.MeshPlaneTerrainCfg(
                 proportion=CLIMB_TERRAIN["flat_proportion"],
             ),

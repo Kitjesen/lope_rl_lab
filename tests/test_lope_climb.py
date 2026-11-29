@@ -1,4 +1,4 @@
-"""Static & geometry checks for Lope blind high-platform climbing (15 cm -> 85 cm)."""
+"""Static, geometry, posture-symmetry & checkpoint checks for Lope posture-first high-platform climbing."""
 import json
 import subprocess
 import sys
@@ -13,13 +13,20 @@ EXTENSION_SOURCE = ROOT / "source" / "lope_rl_lab"
 if str(EXTENSION_SOURCE) not in sys.path:
     sys.path.insert(0, str(EXTENSION_SOURCE))
 
+from lope_rl_lab.assets.lope_cfg import JOINT_NAMES, STANDING_POSE
+from lope_rl_lab.tasks.climb import config as climb_config
 from lope_rl_lab.tasks.climb.config import (
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
-    CLIMB_DEMOTE_HEIGHT_RATIO,
+    CLIMB_BILATERAL_SYMMETRY_WEIGHT,
+    CLIMB_BODY_ROLL_WEIGHT,
+    CLIMB_ENTROPY_COEF,
     CLIMB_EXPERIMENT_NAME,
+    CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
-    CLIMB_PROMOTE_HEIGHT_RATIO,
+    CLIMB_HIP_POS_WEIGHT,
+    CLIMB_JOINT_POS_WEIGHT,
     CLIMB_TASK_ID,
     CLIMB_TEACHER_ENV_RATIO,
     CLIMB_TERRAIN,
@@ -87,13 +94,12 @@ def _load_climb_terrain_helpers():
     )
 
 
-def _load_compute_climb_level_updates():
+def _load_climb_mdp_helpers():
     saved = {
         name: sys.modules[name]
         for name in list(sys.modules)
-        if name == "torch" or name.startswith(("go2_rl_lab", "isaaclab"))
+        if name.startswith(("go2_rl_lab", "isaaclab"))
     }
-    torch_mod = types.ModuleType("torch")
     go2 = types.ModuleType("go2_rl_lab")
     go2_tasks = types.ModuleType("go2_rl_lab.tasks")
     go2_mixed = types.ModuleType("go2_rl_lab.tasks.mixed")
@@ -132,7 +138,6 @@ def _load_compute_climb_level_updates():
     isaaclab.utils = isaaclab_utils
 
     installed = {
-        "torch": torch_mod,
         "isaaclab": isaaclab,
         "isaaclab.managers": isaaclab_managers,
         "isaaclab.terrains": isaaclab_terrains,
@@ -155,49 +160,68 @@ def _load_compute_climb_level_updates():
             sys.modules.pop(mod, None)
     try:
         from lope_rl_lab.tasks.climb.mdp.curriculums import compute_climb_level_updates
+        from lope_rl_lab.tasks.climb.mdp.rewards import compute_bilateral_symmetry_penalty
     finally:
         for name in installed:
             sys.modules.pop(name, None)
         sys.modules.update(saved)
-    return compute_climb_level_updates
+    return compute_climb_level_updates, compute_bilateral_symmetry_penalty
 
 
 class LopeClimbTests(unittest.TestCase):
-    def test_climb_config_reaches_85cm_and_keeps_blind_contract(self):
+    def test_posture_first_config_removes_climb_hacks_and_tightens_form(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
-        self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.85))
-        self.assertGreaterEqual(CLIMB_HEIGHT_RANGE_M[1], 0.80)
-        self.assertEqual(CLIMB_TERRAIN["num_rows"], 26)
+        self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
+        self.assertEqual(CLIMB_TERRAIN["num_rows"], 25)
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
         self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.5)
-        self.assertGreaterEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.4)
+        self.assertLessEqual(CLIMB_ENTROPY_COEF, 0.005)
+        self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 1.8)
         self.assertGreater(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
+        # Ensure all 4 climb-hacking reward constants were removed
+        for removed in (
+            "CLIMB_HEIGHT_PROGRESS_WEIGHT",
+            "CLIMB_RATCHET_PROGRESS_WEIGHT",
+            "CLIMB_ON_PLATFORM_BONUS_WEIGHT",
+            "CLIMB_FRONT_REACH_WEIGHT",
+        ):
+            self.assertFalse(hasattr(climb_config, removed), f"Climb hack {removed} should be removed")
+        # Strong posture & symmetry regularizers present
+        self.assertLessEqual(CLIMB_BODY_ROLL_WEIGHT, -2.0)
+        self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -0.5)
+        self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT, -5.0)
+        self.assertLess(CLIMB_BILATERAL_SYMMETRY_WEIGHT, 0.0)
+        self.assertLessEqual(CLIMB_HIP_POS_WEIGHT, -0.10)
+        self.assertLessEqual(CLIMB_JOINT_POS_WEIGHT, -0.02)
         self.assertEqual(
             set(CLIMB_TERRAIN_MAX_COMMANDS),
-            {"box_ring_up", "stepped_high_platform", "flat"},
+            {"box_ring_up", "stepped_high_platform", "stairs_up", "flat"},
         )
         prop_sum = (
             CLIMB_TERRAIN["box_ring_up_proportion"]
             + CLIMB_TERRAIN["stepped_high_platform_proportion"]
+            + CLIMB_TERRAIN["stairs_up_proportion"]
             + CLIMB_TERRAIN["flat_proportion"]
         )
         self.assertAlmostEqual(prop_sum, 1.0, places=9)
+        # At least 35% gait-anchoring flat + stairs tiles
+        self.assertGreaterEqual(CLIMB_TERRAIN["flat_proportion"] + CLIMB_TERRAIN["stairs_up_proportion"], 0.35)
 
-    def test_exact_watertight_climb_meshes_up_to_85cm(self):
+    def test_exact_watertight_climb_meshes_10_to_70cm_2p5cm_steps(self):
         build_ring, build_stepped, level_h, diff_to_row = _load_climb_terrain_helpers()
         self.assertAlmostEqual(level_h(0), 0.10, places=6)
-        self.assertAlmostEqual(level_h(1), 0.13, places=6)
-        self.assertAlmostEqual(level_h(10), 0.40, places=6)
-        self.assertAlmostEqual(level_h(25), 0.85, places=6)
-        for row in range(26):
-            self.assertEqual(diff_to_row(row / 26.0), row)
-            self.assertEqual(diff_to_row((row + 0.5) / 26.0), row)
+        self.assertAlmostEqual(level_h(1), 0.125, places=6)
+        self.assertAlmostEqual(level_h(12), 0.40, places=6)
+        self.assertAlmostEqual(level_h(24), 0.70, places=6)
+        for row in range(25):
+            self.assertEqual(diff_to_row(row / 25.0), row)
+            self.assertEqual(diff_to_row((row + 0.5) / 25.0), row)
             if row > 0:
-                self.assertAlmostEqual(level_h(row) - level_h(row - 1), 0.03, places=6)
-        self.assertEqual(diff_to_row(1.0), 25)
+                self.assertAlmostEqual(level_h(row) - level_h(row - 1), 0.025, places=6)
+        self.assertEqual(diff_to_row(1.0), 24)
 
-        for h in (0.15, 0.45, 0.80, 0.85):
+        for h in (0.15, 0.45, 0.70):
             mesh, origin = build_ring(size=(9.0, 9.0), platform_width=3.8, wall_height=h)
             self.assertTrue(np.isfinite(mesh.vertices).all())
             self.assertAlmostEqual(origin[0], 4.5, places=9)
@@ -216,16 +240,12 @@ class LopeClimbTests(unittest.TestCase):
             self.assertAlmostEqual(float(sz_vals[-1]), h, places=6)
             self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
 
-    def test_climb_elevation_curriculum_rules(self):
-        compute_updates = _load_compute_climb_level_updates()
-        # 0: climb tile reached 90% H cleanly -> UP
-        # 1: climb tile reached 60% H cleanly -> STAY
-        # 2: climb tile stuck at 20% H while moving -> DOWN
-        # 3: climb tile reached 95% H but flipped -> DOWN
-        # 4: climb tile zero command stand -> STAY
-        # 5: flat tile walked > 4.5 m cleanly -> UP
-        max_z = np.array([0.72, 0.48, 0.16, 0.76, 0.05, 0.02])
-        target_h = np.array([0.80, 0.80, 0.80, 0.80, 0.80, 0.0])
+    def test_climb_curriculum_and_bilateral_symmetry(self):
+        import torch
+
+        compute_updates, sym_penalty = _load_climb_mdp_helpers()
+        max_z = np.array([0.62, 0.42, 0.14, 0.65, 0.05, 0.02])
+        target_h = np.array([0.70, 0.70, 0.70, 0.70, 0.70, 0.0])
         is_climb = np.array([True, True, True, True, True, False])
         terminated = np.array([False, False, False, True, False, False])
         max_dist = np.array([2.5, 2.0, 1.0, 2.8, 0.1, 5.0])
@@ -243,6 +263,52 @@ class LopeClimbTests(unittest.TestCase):
         )
         self.assertEqual(up.tolist(), [True, False, False, False, False, True])
         self.assertEqual(down.tolist(), [False, False, True, True, False, False])
+
+        # Bilateral symmetry: 0 on standing pose, 0 when flat/unpitched, >0 when twisted on pitched climb
+        stand = [STANDING_POSE[name] for name in JOINT_NAMES]
+        twisted = list(stand)
+        twisted[1] += 0.6  # FR thigh off-sync vs FL thigh
+        q = torch.tensor([stand, twisted, twisted, twisted], dtype=torch.float32)
+        g_b = torch.tensor(
+            [
+                [0.70, 0.0, -0.71],  # 0: symmetric pose pitched up -> 0
+                [0.05, 0.0, -0.99],  # 1: asymmetric trot on level ground -> 0 (untouched!)
+                [0.70, 0.0, -0.71],  # 2: asymmetric pitched up on flat tile -> 0
+                [0.70, 0.0, -0.71],  # 3: asymmetric pitched up on climb tile -> >0
+            ],
+            dtype=torch.float32,
+        )
+        is_climb_t = torch.tensor([True, True, False, True], dtype=torch.bool)
+        pen = sym_penalty(q, g_b, is_climb_t)
+        self.assertAlmostEqual(float(pen[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(pen[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(pen[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(pen[3]), 0.36, places=5)
+
+    def test_checkpoint_normalizer_accepts_warmstart_provenance_and_rejects_foreign(self):
+        from lope_rl_lab.runners import FRESH_FORMAT, HISTORY_LAYOUT, UPSTREAM_COMMIT
+        from lope_rl_lab.runners.checkpoint import fresh_signature, normalize_checkpoint
+
+        base_ckpt = {
+            "compat_format": FRESH_FORMAT,
+            "compat_provenance": {"initialization": "warmstart_weights_only", "robot": "lope_rs02_12dof"},
+            "upstream_commit": UPSTREAM_COMMIT,
+            "history_layout": HISTORY_LAYOUT,
+            "timeout_bootstrap": "terminal_observation",
+            "iter": 500,
+            "completed_updates": 500,
+            "training_contract": {"robot": "lope_rs02_12dof"},
+            "environment_state": {"terrain_levels": [0]},
+            "signature": fresh_signature(),
+            "learning_rate": 1.0e-3,
+        }
+        normalized = normalize_checkpoint(base_ckpt)
+        self.assertEqual(normalized["compat_provenance"]["initialization"], "warmstart_weights_only")
+
+        bad = dict(base_ckpt)
+        bad["compat_provenance"] = {"initialization": "thunder_transfer", "robot": "lope_rs02_12dof"}
+        with self.assertRaises(ValueError):
+            normalize_checkpoint(bad)
 
     def test_launcher_supports_climb_task_and_warmstart_plan(self):
         entry = ROOT / "scripts" / "rsl_rl" / "launch.py"
@@ -264,40 +330,38 @@ class LopeClimbTests(unittest.TestCase):
             "train",
             "--task", CLIMB_TASK_ID,
             "--warmstart",
-            "--checkpoint", "model_14501.pt",
+            "--checkpoint", "model_17001.pt",
             "--updates", "10000",
-            "--run-name", "lope-climb-85cm",
+            "--run-name", "lope-climb-posture-70cm",
         )
         self.assertEqual(warm["task"], CLIMB_TASK_ID)
         self.assertEqual(warm["training_state"], "warmstart_weights_only_from_0")
         self.assertIn("--resume", warm["argv"])
         self.assertIn("--checkpoint", warm["argv"])
 
-        # Cannot pass both --resume and --warmstart
         run_plan(
             "train",
             "--task", CLIMB_TASK_ID,
             "--resume",
             "--warmstart",
-            "--checkpoint", "model_14501.pt",
+            "--checkpoint", "model_17001.pt",
             "--updates", "100",
             expect_ok=False,
         )
-        # Play supports new climb terrain names and 0..25 fine-grained rows
         play = run_plan(
             "play",
             "--task", CLIMB_TASK_ID,
             "--checkpoint", "model_1000.pt",
             "--terrain", "box_ring_up",
-            "--level", "25",
+            "--level", "24",
         )
         self.assertEqual(play["play_terrain"], "box_ring_up")
-        self.assertEqual(play["play_fixed_level"], 25)
+        self.assertEqual(play["play_fixed_level"], 24)
         run_plan(
             "play",
             "--task", CLIMB_TASK_ID,
             "--checkpoint", "model_1000.pt",
-            "--level", "26",
+            "--level", "25",
             expect_ok=False,
         )
 

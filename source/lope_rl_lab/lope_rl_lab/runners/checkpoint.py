@@ -46,7 +46,7 @@ def normalize_checkpoint(saved, critic_dim=CRITIC_DIM):
     if saved.get("compat_format") != FRESH_FORMAT:
         raise ValueError("Lope only loads lope_newton_fresh_v1 checkpoints")
     provenance = saved.get("compat_provenance", {})
-    if provenance.get("initialization") != "random" or provenance.get("robot") != "lope_rs02_12dof":
+    if provenance.get("initialization") not in ("random", "warmstart_weights_only") or provenance.get("robot") != "lope_rs02_12dof":
         raise ValueError("Missing Lope from-scratch ancestry")
     if saved.get("upstream_commit") != UPSTREAM_COMMIT:
         raise ValueError("Native checkpoint uses a different upstream algorithm revision")

@@ -1,4 +1,4 @@
-"""Pure-blind high-platform climbing task (15 cm -> 85 cm) on locked 14S RS02 Lope hardware."""
+"""Posture-first blind high-platform climbing task (10 cm -> 70 cm) on locked 14S RS02 Lope hardware."""
 import isaaclab.sim as sim_utils
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 from isaaclab.envs import ManagerBasedRLEnvCfg
@@ -26,13 +26,15 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_ACTION_SMOOTHNESS_WEIGHT,
     CLIMB_ANG_VEL_XY_WEIGHT,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
-    CLIMB_BASE_IMPACT_THRESHOLD_N,
-    CLIMB_BASE_IMPACT_WEIGHT,
+    CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
+    CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
+    CLIMB_BILATERAL_SYMMETRY_WEIGHT,
+    CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_EPISODE_LENGTH_S,
     CLIMB_FEET_SLIDE_WEIGHT,
+    CLIMB_FEET_STUMBLE_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
-    CLIMB_FRONT_REACH_WEIGHT,
-    CLIMB_HEIGHT_PROGRESS_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
     CLIMB_HIP_POS_WEIGHT,
     CLIMB_JOINT_ACC_WEIGHT,
@@ -40,26 +42,24 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_JOINT_POS_WEIGHT,
     CLIMB_JOINT_POWER_WEIGHT,
     CLIMB_JOINT_TORQUE_WEIGHT,
-    CLIMB_LEG_IMPACT_THRESHOLD_N,
-    CLIMB_LEG_IMPACT_WEIGHT,
-    CLIMB_ON_PLATFORM_BONUS_WEIGHT,
-    CLIMB_RATCHET_PROGRESS_WEIGHT,
+    CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
+    CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
     CLIMB_TRACK_YAW_WEIGHT,
 )
 from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
 from lope_rl_lab.tasks.climb.mdp.rewards import (
-    climb_height_progress,
-    climb_ratchet_progress,
+    body_roll_l2,
+    climb_bilateral_symmetry_l2,
     flat_or_summit_base_height_l2,
-    hard_impact_contacts,
-    on_high_platform_bonus,
-    wall_climb_front_reach,
+    flat_or_summit_orientation_l2,
 )
 from lope_rl_lab.tasks.climb.terrain_cfg import LopeTerrainImporterCfg, climb_terrain_cfg
 from lope_rl_lab.tasks.locomotion.config import (
     DECIMATION,
+    FEET_STUMBLE_FORCE_RATIO,
+    FEET_STUMBLE_MIN_XY_N,
     HEIGHT_SCAN_X,
     HEIGHT_SCAN_Y,
     HIP_STAND_STILL_SCALE,
@@ -71,14 +71,14 @@ from lope_rl_lab.tasks.locomotion.config import (
 from lope_rl_lab.tasks.locomotion.env_cfg import EventsCfg, ObservationsCfg, configure_playback
 from lope_rl_lab.tasks.locomotion.mdp.events import configure_randomization
 from lope_rl_lab.tasks.locomotion.mdp.observations import NoisyPolicyFrame
-from lope_rl_lab.tasks.locomotion.mdp.rewards import feet_slide
+from lope_rl_lab.tasks.locomotion.mdp.rewards import feet_slide, feet_stumble
 from lope_rl_lab.tasks.locomotion.scene_cfg import ActionsCfg, SceneCfg, actions_cfg
 
+ROBOT = SceneEntityCfg("robot")
 LEGS = SceneEntityCfg("robot", joint_names=list(JOINT_NAMES), preserve_order=True)
 HIPS = SceneEntityCfg("robot", joint_names=[".*_hip_joint"])
 THIGH_CALF = SceneEntityCfg("robot", joint_names=[".*_(thigh|calf)_joint"])
 FEET = SceneEntityCfg("robot", body_names=list(FOOT_BODIES), preserve_order=True)
-FRONT_FEET = SceneEntityCfg("robot", body_names=["fr_foot_Link", "fl_foot_Link"], preserve_order=True)
 FOOT_CONTACTS = SceneEntityCfg("contact_forces", body_names=list(FOOT_BODIES), preserve_order=True)
 LEG_CONTACTS = SceneEntityCfg("contact_forces", body_names=[".*_(thigh|calf)_Link"])
 BASE_CONTACT = SceneEntityCfg("contact_forces", body_names=["base_link"])
@@ -87,6 +87,8 @@ HEIGHT_SENSOR = SceneEntityCfg("height_scanner")
 
 @configclass
 class ClimbRewardsCfg:
+    """Minimal velocity-tracking task reward + strong posture, symmetry, and smoothness regularization."""
+
     track_lin_vel_xy_exp = RewardTermCfg(
         func=go2_rewards.track_lin_vel_xy_exp,
         weight=CLIMB_TRACK_LIN_WEIGHT,
@@ -97,33 +99,31 @@ class ClimbRewardsCfg:
         weight=CLIMB_TRACK_YAW_WEIGHT,
         params={"command_name": "base_velocity", "std": TRACK_YAW_STD},
     )
-    climb_height_progress = RewardTermCfg(
-        func=climb_height_progress,
-        weight=CLIMB_HEIGHT_PROGRESS_WEIGHT,
+    body_roll_l2 = RewardTermCfg(
+        func=body_roll_l2,
+        weight=CLIMB_BODY_ROLL_WEIGHT,
+        params={"asset_cfg": ROBOT},
     )
-    climb_ratchet_progress = RewardTermCfg(
-        func=climb_ratchet_progress,
-        weight=CLIMB_RATCHET_PROGRESS_WEIGHT,
-    )
-    on_high_platform_bonus = RewardTermCfg(
-        func=on_high_platform_bonus,
-        weight=CLIMB_ON_PLATFORM_BONUS_WEIGHT,
-    )
-    wall_climb_front_reach = RewardTermCfg(
-        func=wall_climb_front_reach,
-        weight=CLIMB_FRONT_REACH_WEIGHT,
-        params={"asset_cfg": FRONT_FEET},
+    flat_or_summit_orientation_l2 = RewardTermCfg(
+        func=flat_or_summit_orientation_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
+        params={"asset_cfg": ROBOT},
     )
     flat_or_summit_base_height_l2 = RewardTermCfg(
         func=flat_or_summit_base_height_l2,
         weight=CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
         params={
             "target_height": BASE_HEIGHT_TARGET_M,
-            "asset_cfg": SceneEntityCfg("robot"),
+            "asset_cfg": ROBOT,
             "sensor_cfg": HEIGHT_SENSOR,
             "x_range": HEIGHT_SCAN_X,
             "y_range": HEIGHT_SCAN_Y,
         },
+    )
+    climb_bilateral_symmetry_l2 = RewardTermCfg(
+        func=climb_bilateral_symmetry_l2,
+        weight=CLIMB_BILATERAL_SYMMETRY_WEIGHT,
+        params={"asset_cfg": LEGS},
     )
     ang_vel_xy_l2 = RewardTermCfg(
         func=go2_rewards.ang_vel_xy_l2,
@@ -164,15 +164,24 @@ class ClimbRewardsCfg:
         weight=CLIMB_FEET_SLIDE_WEIGHT,
         params={"sensor_cfg": FOOT_CONTACTS, "asset_cfg": FEET},
     )
-    leg_hard_impact = RewardTermCfg(
-        func=hard_impact_contacts,
-        weight=CLIMB_LEG_IMPACT_WEIGHT,
-        params={"threshold": CLIMB_LEG_IMPACT_THRESHOLD_N, "sensor_cfg": LEG_CONTACTS},
+    feet_stumble = RewardTermCfg(
+        func=feet_stumble,
+        weight=CLIMB_FEET_STUMBLE_WEIGHT,
+        params={
+            "sensor_cfg": FOOT_CONTACTS,
+            "force_ratio": FEET_STUMBLE_FORCE_RATIO,
+            "min_xy_force": FEET_STUMBLE_MIN_XY_N,
+        },
     )
-    base_hard_impact = RewardTermCfg(
-        func=hard_impact_contacts,
-        weight=CLIMB_BASE_IMPACT_WEIGHT,
-        params={"threshold": CLIMB_BASE_IMPACT_THRESHOLD_N, "sensor_cfg": BASE_CONTACT},
+    leg_undesired_contacts = RewardTermCfg(
+        func=go2_rewards.undesired_contacts,
+        weight=CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
+        params={"threshold": CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, "sensor_cfg": LEG_CONTACTS},
+    )
+    base_undesired_contacts = RewardTermCfg(
+        func=go2_rewards.undesired_contacts,
+        weight=CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
+        params={"threshold": CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N, "sensor_cfg": BASE_CONTACT},
     )
     hip_pos_penalty_l1 = RewardTermCfg(
         func=go2_rewards.joint_pos_penalty_l1,
@@ -197,7 +206,7 @@ class ClimbRewardsCfg:
 
 @configclass
 class ClimbTerminationsCfg:
-    """Allow chest/belly wall brushing during high climbs; terminate only on timeout or true flip."""
+    """Allow clean sagittal rearing; terminate on timeout or roll/flip beyond 95 deg."""
 
     time_out = TerminationTermCfg(func=lab_mdp.time_out, time_out=True)
     bad_orientation = TerminationTermCfg(
@@ -216,7 +225,7 @@ class ClimbCurriculumCfg:
 
 @configclass
 class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
-    """12-DoF blind high-platform climbing task (15 cm -> 85 cm) sharing Lope's 450-D/275-D contract."""
+    """12-DoF posture-first blind high-platform climbing task (10 cm -> 70 cm) on 450-D/275-D contract."""
 
     scene = SceneCfg(num_envs=NUM_ENVS, env_spacing=0.5, lazy_sensor_update=False)
     observations = ObservationsCfg()
@@ -231,7 +240,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_high_platform_15_85cm_v1"
+    lope_terrain_schema: str = "lope_climb_posture_10_70cm_v2"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):
