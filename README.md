@@ -18,8 +18,8 @@ Standalone Isaac Lab 3 / Newton package for the **Lope** 12-DoF fixed-foot quadr
 
 ```mermaid
 flowchart LR
-    SIM["Newton / MJWarp<br/>16,384 envs · 200 Hz · 90° Mesh"] -->|"45-D x 10 frames"| SE["Student Encoder"]
-    SIM -->|"275-D Privileged"| TE["Teacher Encoder (75%)"]
+    SIM["Newton / MJWarp<br/>16,384 envs · 200 Hz · 90° Mesh"] -->|"45-D x 10 frames"| SE["Student Encoder (50%)"]
+    SIM -->|"275-D Privileged"| TE["Teacher Encoder (50%)"]
     TE -.->|"Distill"| SE
     SE & TE -->|"32-D Latent"| MOE["8-Expert MoE Actor"]
     MOE -->|"12 Joint Targets (50 Hz)"| ACT["RS02 Delayed Actuator"]
@@ -65,6 +65,16 @@ python scripts/rsl_rl/launch.py play \
 | **Obs / Action** | Policy `450` (`10×45` frame-major) · Critic `275` (`88` proprio/forces + `187` height scan) · Actions `12` (`FR, FL, RR, RL`) |
 | **Policy & PPO** | 8-expert MoE-CTS (`latent=32`), `[512, 256, 128]`, `50/50` teacher/student, `entropy_coef = 0.005`, `24` rollout steps |
 | **Terrain & Speed** | `10×20` grid (`9 m` tiles), 9 terrains, stairs `5–25 cm` (`26–30 cm` randomized treads), slopes `0–35°`, flat speed up to `-4.5..4.2 m/s`, stairs `±1.0 m/s` |
+
+## Training Results (`lope-locomotion-mixed`, 17,001 updates)
+
+- **Overall Convergence** (RTX 5090, 16,384 envs, `4.47 s/iter`, `non_finite = 0`): `Mean reward = 40.72` (Teacher `42.84` / Student `36.66`), episode length `1154.7 / 1250`, timeout survival `83.1%`.
+- **All 9 Terrains Reach Max Level (L9)**: overall `mean_level = 6.05`, GB 26–30 cm `stairs_up = 6.11` (`L7+` `44.2%`, `L9` `7.4%`), `stairs_down = 6.11`, `obstacles = 5.83`, `small_squares = 6.34`, velocity tracking `1.443` (`vx` up to `2.20 m/s` on flat).
+- **Blind Anti-Knock Progression** (32 envs × 360 steps on L7 ~20 cm GB stairs, pure-blind Student): front-calf knocks `> 10 N` dropped `-27.8%` (`9.68% → 6.99%`), foot stumbles dropped `-30.3%` (`2.38% → 1.66%`), forward climb speed rose `0.627 → 0.660 m/s`.
+- **Deployment Parity (`policy.onnx` / `policy.pt`)**: PyTorch vs TorchScript `max_abs_diff = 0.0`, PyTorch vs ONNX Runtime `3.28e-7 ~ 3.34e-6`.
+- **Branches**:
+  - `main`: Pure-blind 9-terrain mixed locomotion (`lope-locomotion-mixed`)
+  - `feat/lope-climb-high-platform`: Dedicated 26-level (`10 → 85 cm`, `3 cm`/level) pure-blind high-platform climbing task (`lope-climb-high-platform`)
 
 ## Tests & Docs
 
