@@ -17,10 +17,12 @@ from lope_rl_lab.tasks.climb import config as climb_config
 from lope_rl_lab.tasks.climb.config import (
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_BODY_ROLL_WEIGHT,
+    CLIMB_DEMOTE_HEIGHT_RATIO,
     CLIMB_ENTROPY_COEF,
     CLIMB_EXPERIMENT_NAME,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
+    CLIMB_HEIGHT_PROGRESS_REF_M,
     CLIMB_HEIGHT_PROGRESS_WEIGHT,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
@@ -161,11 +163,12 @@ def _load_compute_climb_level_updates():
             sys.modules.pop(mod, None)
     try:
         from lope_rl_lab.tasks.climb.mdp.curriculums import compute_climb_level_updates
+        from lope_rl_lab.tasks.climb.mdp.rewards import compute_absolute_height_progress
     finally:
         for name in installed:
             sys.modules.pop(name, None)
         sys.modules.update(saved)
-    return compute_climb_level_updates
+    return compute_climb_level_updates, compute_absolute_height_progress
 
 
 class LopeClimbTests(unittest.TestCase):
@@ -182,6 +185,8 @@ class LopeClimbTests(unittest.TestCase):
         # Single gentle elevation progress strictly smaller than velocity tracking
         self.assertGreater(CLIMB_HEIGHT_PROGRESS_WEIGHT, 0.0)
         self.assertLess(CLIMB_HEIGHT_PROGRESS_WEIGHT, CLIMB_TRACK_LIN_WEIGHT * 0.5)
+        self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_REF_M, 0.50, places=6)
+        self.assertAlmostEqual(CLIMB_DEMOTE_HEIGHT_RATIO, 0.25, places=6)
         # Excessive climb hacks & deadlocking stumble/symmetry terms removed
         for removed in (
             "CLIMB_RATCHET_PROGRESS_WEIGHT",
@@ -241,8 +246,12 @@ class LopeClimbTests(unittest.TestCase):
             self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
 
     def test_climb_elevation_curriculum_rules(self):
-        compute_updates = _load_compute_climb_level_updates()
-        max_z = np.array([0.62, 0.42, 0.14, 0.65, 0.05, 0.02])
+        import torch
+
+        compute_updates, abs_progress = _load_compute_climb_level_updates()
+        # With demote_ratio=0.25 on H=0.70 (threshold=0.175):
+        # 0: 0.62 >= 0.595 -> UP; 1: 0.25 (36% H) -> STAY; 2: 0.14 (20% H) -> DOWN; 3: flip -> DOWN
+        max_z = np.array([0.62, 0.25, 0.14, 0.65, 0.05, 0.02])
         target_h = np.array([0.70, 0.70, 0.70, 0.70, 0.70, 0.0])
         is_climb = np.array([True, True, True, True, True, False])
         terminated = np.array([False, False, False, True, False, False])
@@ -261,6 +270,18 @@ class LopeClimbTests(unittest.TestCase):
         )
         self.assertEqual(up.tolist(), [True, False, False, False, False, True])
         self.assertEqual(down.tolist(), [False, False, True, True, False, False])
+
+        # Absolute height progress: taller platforms score strictly higher; overshoot capped at H
+        dz = torch.tensor([0.35, 0.55, 0.65, 0.90, 0.50], dtype=torch.float32)
+        th = torch.tensor([0.35, 0.35, 0.65, 0.65, 0.00], dtype=torch.float32)
+        ic = torch.tensor([True, True, True, True, False], dtype=torch.bool)
+        ur = torch.tensor([True, True, True, True, True], dtype=torch.bool)
+        scores = abs_progress(dz, th, ic, ur)
+        self.assertAlmostEqual(float(scores[0]), 0.70, places=5)
+        self.assertAlmostEqual(float(scores[1]), 0.70, places=5)  # overshoot capped at 0.35 m
+        self.assertAlmostEqual(float(scores[2]), 1.30, places=5)  # 65 cm > 35 cm
+        self.assertAlmostEqual(float(scores[3]), 1.30, places=5)  # overshoot capped at 0.65 m
+        self.assertAlmostEqual(float(scores[4]), 0.00, places=5)  # non-climb tile -> 0
 
     def test_checkpoint_normalizer_accepts_warmstart_provenance_and_rejects_foreign(self):
         from lope_rl_lab.runners import FRESH_FORMAT, HISTORY_LAYOUT, UPSTREAM_COMMIT

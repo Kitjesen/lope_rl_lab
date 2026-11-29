@@ -67,7 +67,11 @@ CLIMB_ZERO_COMMAND_CURRICULUM = {
 #   and no feet_stumble deadlock on blind wall contact.
 CLIMB_TRACK_LIN_WEIGHT = 2.0
 CLIMB_TRACK_YAW_WEIGHT = 1.0
+# Absolute elevation progress: min(clamp(dz, 0), H) / CLIMB_HEIGHT_PROGRESS_REF_M.
+# Strictly capped at platform height H (zero overshoot bonus), yet taller walls (60-70 cm)
+# pay strictly more than low steps (35 cm), preventing curriculum-retreat reward inversion.
 CLIMB_HEIGHT_PROGRESS_WEIGHT = 0.8
+CLIMB_HEIGHT_PROGRESS_REF_M = 0.50
 CLIMB_BODY_ROLL_WEIGHT = -2.0
 CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -0.8
 CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -8.0
@@ -87,6 +91,7 @@ CLIMB_HIP_POS_WEIGHT = -0.10
 CLIMB_JOINT_POS_WEIGHT = -0.015
 
 # Curriculum promotion/demotion fractions of target platform height H.
+# Relaxed demote ratio (0.25) lets envs practice 55-70 cm climbs without avalanche demotions.
 CLIMB_PROMOTE_HEIGHT_RATIO = 0.85
-CLIMB_DEMOTE_HEIGHT_RATIO = 0.45
+CLIMB_DEMOTE_HEIGHT_RATIO = 0.25
 CLIMB_SUMMIT_CLEARANCE_M = 0.14

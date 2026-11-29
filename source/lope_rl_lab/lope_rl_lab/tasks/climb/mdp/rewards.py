@@ -6,6 +6,7 @@ from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 
 from lope_rl_lab.assets.lope_cfg import STANDING_HEIGHT_M
 from lope_rl_lab.tasks.climb.config import (
+    CLIMB_HEIGHT_PROGRESS_REF_M,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_SUMMIT_CLEARANCE_M,
 )
@@ -58,15 +59,25 @@ def env_target_climb_height(env) -> torch.Tensor:
     return torch.where(col_is_climb[types], heights, torch.zeros_like(heights))
 
 
+def compute_absolute_height_progress(dz, target_h, is_climb, upright, ref_m: float = CLIMB_HEIGHT_PROGRESS_REF_M):
+    """Pure tensor helper: absolute elevation ``min(clamp(dz, 0), target_h) / ref_m`` on climb tiles.
+
+    Strictly capped at ``target_h`` (no overshoot leaping bonus) while scaling linearly with
+    true climbed height so 60-70 cm platforms outscore 35 cm platforms.
+    """
+    clamped = torch.minimum(torch.clamp(dz, min=0.0), torch.clamp(target_h, min=0.0))
+    score = clamped / float(ref_m)
+    return torch.where(is_climb & upright, score, torch.zeros_like(score))
+
+
 def climb_height_progress(env) -> torch.Tensor:
-    """Gentle elevation progress ``clamp(dz / H, 0, 1.0)`` on climb tiles (strictly capped at 1.0)."""
+    """Absolute elevation progress ``min(clamp(dz, 0), H) / 0.50`` on climb tiles (capped at H)."""
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
     robot = env.scene["robot"]
     dz = tensor(robot.data.root_pos_w)[:, 2] - (env.scene.env_origins[:, 2] + STANDING_HEIGHT_M)
     upright = (-tensor(robot.data.projected_gravity_b)[:, 2]) > 0.0
-    frac = torch.clamp(dz / torch.clamp(target_h, min=0.10), min=0.0, max=1.0)
-    return torch.where(is_climb & upright, frac, torch.zeros_like(frac))
+    return compute_absolute_height_progress(dz, target_h, is_climb, upright)
 
 
 def body_roll_l2(env, asset_cfg) -> torch.Tensor:
@@ -117,6 +128,7 @@ def flat_or_summit_base_height_l2(
 __all__ = [
     "body_roll_l2",
     "climb_height_progress",
+    "compute_absolute_height_progress",
     "env_target_climb_height",
     "flat_or_summit_base_height_l2",
     "flat_or_summit_orientation_l2",
