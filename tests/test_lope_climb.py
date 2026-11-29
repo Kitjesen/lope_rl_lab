@@ -166,9 +166,10 @@ class LopeClimbTests(unittest.TestCase):
     def test_climb_config_reaches_85cm_and_keeps_blind_contract(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
-        self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.15, 0.85))
+        self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.85))
         self.assertGreaterEqual(CLIMB_HEIGHT_RANGE_M[1], 0.80)
-        self.assertEqual(CLIMB_TERRAIN["num_rows"], 10)
+        self.assertEqual(CLIMB_TERRAIN["num_rows"], 26)
+        self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
         self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.5)
         self.assertGreaterEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.4)
         self.assertGreater(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
@@ -185,12 +186,16 @@ class LopeClimbTests(unittest.TestCase):
 
     def test_exact_watertight_climb_meshes_up_to_85cm(self):
         build_ring, build_stepped, level_h, diff_to_row = _load_climb_terrain_helpers()
-        self.assertAlmostEqual(level_h(0), 0.15, places=6)
-        self.assertAlmostEqual(level_h(9), 0.85, places=6)
-        for row in range(10):
-            self.assertEqual(diff_to_row(row / 10.0), row)
-            self.assertEqual(diff_to_row((row + 0.5) / 10.0), row)
-        self.assertEqual(diff_to_row(1.0), 9)
+        self.assertAlmostEqual(level_h(0), 0.10, places=6)
+        self.assertAlmostEqual(level_h(1), 0.13, places=6)
+        self.assertAlmostEqual(level_h(10), 0.40, places=6)
+        self.assertAlmostEqual(level_h(25), 0.85, places=6)
+        for row in range(26):
+            self.assertEqual(diff_to_row(row / 26.0), row)
+            self.assertEqual(diff_to_row((row + 0.5) / 26.0), row)
+            if row > 0:
+                self.assertAlmostEqual(level_h(row) - level_h(row - 1), 0.03, places=6)
+        self.assertEqual(diff_to_row(1.0), 25)
 
         for h in (0.15, 0.45, 0.80, 0.85):
             mesh, origin = build_ring(size=(9.0, 9.0), platform_width=3.8, wall_height=h)
@@ -278,16 +283,23 @@ class LopeClimbTests(unittest.TestCase):
             "--updates", "100",
             expect_ok=False,
         )
-        # Play supports new climb terrain names
+        # Play supports new climb terrain names and 0..25 fine-grained rows
         play = run_plan(
             "play",
             "--task", CLIMB_TASK_ID,
             "--checkpoint", "model_1000.pt",
             "--terrain", "box_ring_up",
-            "--level", "9",
+            "--level", "25",
         )
         self.assertEqual(play["play_terrain"], "box_ring_up")
-        self.assertEqual(play["play_fixed_level"], 9)
+        self.assertEqual(play["play_fixed_level"], 25)
+        run_plan(
+            "play",
+            "--task", CLIMB_TASK_ID,
+            "--checkpoint", "model_1000.pt",
+            "--level", "26",
+            expect_ok=False,
+        )
 
 
 if __name__ == "__main__":

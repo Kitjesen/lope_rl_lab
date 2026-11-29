@@ -23,7 +23,7 @@ if str(_EXTENSION_SOURCE) not in sys.path:
     sys.path.insert(0, str(_EXTENSION_SOURCE))
 
 from lope_rl_lab.assets.contract import packaged_urdf
-from lope_rl_lab.tasks.climb.config import CLIMB_TASK_ID
+from lope_rl_lab.tasks.climb.config import CLIMB_TASK_ID, CLIMB_TERRAIN
 from lope_rl_lab.tasks.locomotion.config import CUMULATIVE_UPDATES, TASK_ID, TERRAIN
 
 
@@ -64,7 +64,7 @@ def main():
     parser.add_argument("--level", type=int, help="Fixed playback terrain row")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
-    rows = TERRAIN["num_rows"]
+    rows = CLIMB_TERRAIN["num_rows"] if args.task == CLIMB_TASK_ID else TERRAIN["num_rows"]
     if args.level is not None and not 0 <= args.level < rows:
         parser.error(f"--level must be 0..{rows - 1}")
     if args.num_envs is not None and (args.num_envs < 4 or args.num_envs % 4):

@@ -29,7 +29,7 @@ def climb_level_height_m(
 
 def difficulty_to_row_index(difficulty: float, num_rows: int = CLIMB_TERRAIN["num_rows"]) -> int:
     """Map Isaac Lab's row difficulty in [0, 1] deterministically onto row index ``0..num_rows-1``."""
-    return min(max(int(float(difficulty) * int(num_rows)), 0), max(1, int(num_rows)) - 1)
+    return min(max(int(float(difficulty) * int(num_rows) + 1.0e-9), 0), max(1, int(num_rows)) - 1)
 
 
 def build_box_ring_up_mesh(

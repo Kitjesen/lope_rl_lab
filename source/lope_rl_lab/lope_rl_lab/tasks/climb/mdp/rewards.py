@@ -65,8 +65,20 @@ def climb_height_progress(env) -> torch.Tensor:
     robot = env.scene["robot"]
     dz = tensor(robot.data.root_pos_w)[:, 2] - (env.scene.env_origins[:, 2] + STANDING_HEIGHT_M)
     not_inverted = (-tensor(robot.data.projected_gravity_b)[:, 2]) > -0.25
-    frac = torch.clamp(dz / torch.clamp(target_h, min=0.15), min=0.0, max=1.15)
+    frac = torch.clamp(dz / torch.clamp(target_h, min=0.10), min=0.0, max=1.15)
     return torch.where(is_climb & not_inverted, frac, torch.zeros_like(frac))
+
+
+def climb_ratchet_progress(env) -> torch.Tensor:
+    """APEX-style ratchet reward: rewards only strictly new personal-best elevation gains per episode."""
+    target_h = env_target_climb_height(env)
+    is_climb = target_h > 0.05
+    robot = env.scene["robot"]
+    not_inverted = (-tensor(robot.data.projected_gravity_b)[:, 2]) > -0.25
+    cmd = env.command_manager.get_term("base_velocity")
+    delta_z = torch.clamp(cmd.z_ratchet_delta, min=0.0, max=0.15)
+    frac_delta = delta_z / torch.clamp(target_h, min=0.10)
+    return torch.where(is_climb & not_inverted, frac_delta, torch.zeros_like(frac_delta))
 
 
 def on_high_platform_bonus(
@@ -147,6 +159,7 @@ def hard_impact_contacts(env, threshold: float, sensor_cfg) -> torch.Tensor:
 
 __all__ = [
     "climb_height_progress",
+    "climb_ratchet_progress",
     "env_target_climb_height",
     "flat_or_summit_base_height_l2",
     "hard_impact_contacts",

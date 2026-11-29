@@ -23,6 +23,7 @@ class LopeClimbVelCommand(LopeVelCommand):
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         self.max_z_gain = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.z_ratchet_delta = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
 
     def reset(self, env_ids: Sequence[int] | slice | None = None):
         if env_ids is None or isinstance(env_ids, slice):
@@ -30,6 +31,7 @@ class LopeClimbVelCommand(LopeVelCommand):
         else:
             resolved = env_ids
         self.max_z_gain[resolved] = 0.0
+        self.z_ratchet_delta[resolved] = 0.0
         return super().reset(env_ids)
 
     def _update_command(self):
@@ -37,7 +39,9 @@ class LopeClimbVelCommand(LopeVelCommand):
         root_z = self.robot.data.root_pos_w.torch[:, 2]
         origin_z = self._env.scene.env_origins[:, 2]
         z_gain = torch.clamp(root_z - (origin_z + STANDING_HEIGHT_M), min=0.0)
-        self.max_z_gain = torch.maximum(self.max_z_gain, z_gain)
+        new_max = torch.maximum(self.max_z_gain, z_gain)
+        self.z_ratchet_delta = torch.clamp(new_max - self.max_z_gain, min=0.0)
+        self.max_z_gain = new_max
 
 
 @configclass

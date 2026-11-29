@@ -43,6 +43,7 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_LEG_IMPACT_THRESHOLD_N,
     CLIMB_LEG_IMPACT_WEIGHT,
     CLIMB_ON_PLATFORM_BONUS_WEIGHT,
+    CLIMB_RATCHET_PROGRESS_WEIGHT,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
     CLIMB_TRACK_YAW_WEIGHT,
@@ -50,6 +51,7 @@ from lope_rl_lab.tasks.climb.config import (
 from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
 from lope_rl_lab.tasks.climb.mdp.rewards import (
     climb_height_progress,
+    climb_ratchet_progress,
     flat_or_summit_base_height_l2,
     hard_impact_contacts,
     on_high_platform_bonus,
@@ -98,6 +100,10 @@ class ClimbRewardsCfg:
     climb_height_progress = RewardTermCfg(
         func=climb_height_progress,
         weight=CLIMB_HEIGHT_PROGRESS_WEIGHT,
+    )
+    climb_ratchet_progress = RewardTermCfg(
+        func=climb_ratchet_progress,
+        weight=CLIMB_RATCHET_PROGRESS_WEIGHT,
     )
     on_high_platform_bonus = RewardTermCfg(
         func=on_high_platform_bonus,
