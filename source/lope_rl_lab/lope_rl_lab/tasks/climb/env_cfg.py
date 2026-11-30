@@ -32,6 +32,7 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_EPISODE_LENGTH_S,
+    CLIMB_FEET_REGULATION_WEIGHT,
     CLIMB_FEET_SLIDE_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
@@ -60,6 +61,7 @@ from lope_rl_lab.tasks.climb.mdp.rewards import (
     climb_height_progress,
     climb_summit_success,
     flat_or_summit_base_height_l2,
+    flat_or_summit_feet_regulation,
     flat_or_summit_orientation_l2,
     on_summit_clean,
     track_lin_vel_xy_anti_dodge,
@@ -109,6 +111,7 @@ class ClimbRewardsCfg:
     climb_height_progress = RewardTermCfg(
         func=climb_height_progress,
         weight=CLIMB_HEIGHT_PROGRESS_WEIGHT,
+        params={"command_name": "base_velocity"},
     )
     climb_summit_success = RewardTermCfg(
         func=climb_summit_success,
@@ -118,7 +121,7 @@ class ClimbRewardsCfg:
     on_summit_clean = RewardTermCfg(
         func=on_summit_clean,
         weight=CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
-        params={"asset_cfg": ROBOT, "target_height": BASE_HEIGHT_TARGET_M},
+        params={"asset_cfg": ROBOT, "target_height": BASE_HEIGHT_TARGET_M, "command_name": "base_velocity"},
     )
     body_roll_l2 = RewardTermCfg(
         func=body_roll_l2,
@@ -174,6 +177,17 @@ class ClimbRewardsCfg:
         func=go2_rewards.clipped_action_smoothness_l2,
         weight=CLIMB_ACTION_SMOOTHNESS_WEIGHT,
         params={"max_penalty": 50.0},
+    )
+    flat_or_summit_feet_regulation = RewardTermCfg(
+        func=flat_or_summit_feet_regulation,
+        weight=CLIMB_FEET_REGULATION_WEIGHT,
+        params={
+            "base_height_target": BASE_HEIGHT_TARGET_M,
+            "asset_cfg": FEET,
+            "sensor_cfg": HEIGHT_SENSOR,
+            "x_range": HEIGHT_SCAN_X,
+            "y_range": HEIGHT_SCAN_Y,
+        },
     )
     feet_slide = RewardTermCfg(
         func=feet_slide,
@@ -257,7 +271,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p1_teacher_blind_stairs_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p2_vel_gated_summit_clean_gait_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

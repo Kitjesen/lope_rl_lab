@@ -1,22 +1,31 @@
-"""Blind-climb guidance, summit completion, anti-dodge velocity tracking, and posture guardrails."""
+"""Blind-climb guidance, velocity-gated summit rewards, anti-dodge tracking, and clean approach gait."""
 from __future__ import annotations
 
 import torch
 from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
+from go2_rl_lab.utils.height_scan import ray_caster_height_scan
+from isaaclab.managers import SceneEntityCfg
 
 from lope_rl_lab.assets.lope_cfg import BASE_HEIGHT_TARGET_M, STANDING_HEIGHT_M
 from lope_rl_lab.tasks.climb.config import (
+    CLIMB_ACTIVE_ZONE_DZ_M,
+    CLIMB_ACTIVE_ZONE_SCAN_X_M,
+    CLIMB_ACTIVE_ZONE_SCAN_Y_M,
+    CLIMB_ACTIVE_ZONE_SPAN_M,
     CLIMB_HEIGHT_PROGRESS_REF_M,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_ON_SUMMIT_HEIGHT_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
     CLIMB_SUMMIT_CLEARANCE_M,
+    CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
 )
 from lope_rl_lab.tasks.climb.terrain_cfg import climb_level_height_m
+from lope_rl_lab.tasks.locomotion.config import TRACK_LIN_STD
 from lope_rl_lab.tasks.locomotion.mdp.observations import tensor
 
 _CLIMB_SUB_TERRAINS = ("box_ring_up", "stepped_high_platform")
+_HEIGHT_SENSOR_CFG = SceneEntityCfg("height_scanner")
 
 
 def _build_climb_tile_lookup(env):
@@ -91,25 +100,108 @@ def track_lin_vel_xy_anti_dodge(env, std: float, command_name: str, asset_cfg) -
     return compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, cmd.desired_yaw, is_climb, std)
 
 
-def compute_absolute_height_progress(dz, target_h, is_climb, upright, ref_m: float = CLIMB_HEIGHT_PROGRESS_REF_M):
+def compute_active_climb_zone(
+    is_climb,
+    on_summit,
+    dz,
+    local_terrain_span,
+    span_threshold: float = CLIMB_ACTIVE_ZONE_SPAN_M,
+    dz_threshold: float = CLIMB_ACTIVE_ZONE_DZ_M,
+):
+    """Pure tensor helper: True only when actively near/climbing a vertical wall, False on flat approach/stairs/summit."""
+    near_wall_or_lifting = (local_terrain_span >= float(span_threshold)) | (dz >= float(dz_threshold))
+    return is_climb & (~on_summit) & near_wall_or_lifting
+
+
+def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tensor:
+    """Detect envs actively within ~0.50 m of a climb wall or lifting up it.
+
+    Keeps full clean locomotion guardrails (base height, torso orientation, feet regulation,
+    and shin contacts) active across the flat spawn approach floor, stairs, flat tiles, and summit.
+    """
+    target_h = env_target_climb_height(env)
+    is_climb = target_h > 0.05
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    robot = env.scene[robot_name]
+    root_z = tensor(robot.data.root_pos_w)[:, 2]
+    origin_z = env.scene.env_origins[:, 2]
+    on_summit = is_climb & (root_z >= origin_z + target_h + CLIMB_SUMMIT_CLEARANCE_M)
+    dz = root_z - (origin_z + STANDING_HEIGHT_M)
+
+    scfg = sensor_cfg if sensor_cfg is not None else _HEIGHT_SENSOR_CFG
+    sensor = env.scene[scfg.name]
+    near_idx = getattr(env, "_lope_climb_near_ray_idx", None)
+    if near_idx is None:
+        starts = tensor(sensor.ray_starts)
+        if starts.ndim == 3:
+            starts = starts[0]
+        near_mask = (torch.abs(starts[:, 0]) <= CLIMB_ACTIVE_ZONE_SCAN_X_M + 1.0e-5) & (
+            torch.abs(starts[:, 1]) <= CLIMB_ACTIVE_ZONE_SCAN_Y_M + 1.0e-5
+        )
+        near_idx = torch.nonzero(near_mask, as_tuple=False).reshape(-1)
+        env._lope_climb_near_ray_idx = near_idx
+
+    scan = ray_caster_height_scan(env, scfg, offset=0.0)
+    scan_near = scan[:, near_idx] if near_idx.numel() > 0 else scan
+    finite = torch.isfinite(scan_near)
+    high_vals = torch.where(finite, scan_near, torch.full_like(scan_near, -1.0e4))
+    low_vals = torch.where(finite, scan_near, torch.full_like(scan_near, 1.0e4))
+    span = torch.clamp(high_vals.max(dim=1).values - low_vals.min(dim=1).values, min=0.0)
+    span = torch.where(finite.any(dim=1), span, torch.zeros_like(span))
+    return compute_active_climb_zone(is_climb, on_summit, dz, span)
+
+
+def _summit_velocity_gate(env, command_name: str = "base_velocity", std: float = TRACK_LIN_STD, asset_cfg=None) -> torch.Tensor:
+    """Return 1.0 on zero-velocity commands; anti-dodge velocity tracking on active move commands."""
+    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
+    cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    robot = env.scene[robot_name]
+    cmd = env.command_manager.get_term(command_name)
+    lin_vel_b = tensor(robot.data.root_lin_vel_b)
+    lin_vel_w = tensor(robot.data.root_lin_vel_w)
+    is_climb = env_target_climb_height(env) > 0.05
+    vel_track = compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, cmd.desired_yaw, is_climb, std)
+    return torch.where(cmd_speed > 0.10, vel_track, torch.ones_like(vel_track))
+
+
+def compute_absolute_height_progress(
+    dz,
+    target_h,
+    is_climb,
+    upright,
+    ref_m: float = CLIMB_HEIGHT_PROGRESS_REF_M,
+    on_summit=None,
+    vel_gate=None,
+    summit_vel_floor: float = CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
+):
     """Pure tensor helper: absolute elevation ``min(clamp(dz, 0), target_h) / ref_m`` on climb tiles.
 
     Strictly capped at ``target_h`` (no overshoot leaping bonus) while scaling linearly with
-    true climbed height so 60-70 cm platforms outscore 35 cm platforms.
+    true climbed height. Once on the summit, gated by ``vel_gate`` so freezing at v=0 forfeits
+    most of the summit height bonus.
     """
     clamped = torch.minimum(torch.clamp(dz, min=0.0), torch.clamp(target_h, min=0.0))
     score = clamped / float(ref_m)
+    if on_summit is not None and vel_gate is not None:
+        floor = float(summit_vel_floor)
+        summit_scale = floor + (1.0 - floor) * vel_gate
+        score = torch.where(on_summit, score * summit_scale, score)
     return torch.where(is_climb & upright, score, torch.zeros_like(score))
 
 
-def climb_height_progress(env) -> torch.Tensor:
-    """Absolute elevation progress ``min(clamp(dz, 0), H) / 0.50`` on climb tiles (capped at H)."""
+def climb_height_progress(env, command_name: str = "base_velocity") -> torch.Tensor:
+    """Absolute elevation progress capped at H, velocity-gated once on summit to prevent freezing."""
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
     robot = env.scene["robot"]
-    dz = tensor(robot.data.root_pos_w)[:, 2] - (env.scene.env_origins[:, 2] + STANDING_HEIGHT_M)
+    root_z = tensor(robot.data.root_pos_w)[:, 2]
+    origin_z = env.scene.env_origins[:, 2]
+    dz = root_z - (origin_z + STANDING_HEIGHT_M)
     upright = (-tensor(robot.data.projected_gravity_b)[:, 2]) > 0.0
-    return compute_absolute_height_progress(dz, target_h, is_climb, upright)
+    on_summit = is_climb & (root_z >= origin_z + target_h + CLIMB_SUMMIT_CLEARANCE_M)
+    vel_gate = _summit_velocity_gate(env, command_name=command_name)
+    return compute_absolute_height_progress(dz, target_h, is_climb, upright, on_summit=on_summit, vel_gate=vel_gate)
 
 
 def compute_summit_success_pulse(
@@ -161,8 +253,9 @@ def compute_on_summit_clean(
     clearance_m: float = CLIMB_SUMMIT_CLEARANCE_M,
     tilt_std: float = CLIMB_ON_SUMMIT_TILT_STD,
     height_std: float = CLIMB_ON_SUMMIT_HEIGHT_STD,
+    vel_gate=None,
 ):
-    """Pure tensor helper: posture-gated summit hold reward (full score only when level & nominal height)."""
+    """Pure tensor helper: posture- and velocity-gated summit reward (requires clean dog trot when moving)."""
     on_summit = is_climb & (root_z >= origin_z + target_h + float(clearance_m)) & ((-gravity_b[:, 2]) > 0.5)
     tilt_sq = torch.sum(torch.square(gravity_b[:, :2]), dim=1)
     rel_height = root_z - (origin_z + target_h)
@@ -170,17 +263,25 @@ def compute_on_summit_clean(
     posture_gate = torch.exp(-tilt_sq / (float(tilt_std) ** 2)) * torch.exp(
         -height_err_sq / (float(height_std) ** 2)
     )
+    if vel_gate is not None:
+        posture_gate = posture_gate * vel_gate
     return torch.where(on_summit, posture_gate, torch.zeros_like(posture_gate))
 
 
-def on_summit_clean(env, asset_cfg, target_height: float = BASE_HEIGHT_TARGET_M) -> torch.Tensor:
-    """Reward standing/trotting cleanly on top of the climbed platform in nominal dog posture."""
+def on_summit_clean(
+    env,
+    asset_cfg,
+    target_height: float = BASE_HEIGHT_TARGET_M,
+    command_name: str = "base_velocity",
+) -> torch.Tensor:
+    """Reward trotting cleanly on top of the climbed platform in nominal dog posture (blocks freezing)."""
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
     robot = env.scene[asset_cfg.name]
     root_z = tensor(robot.data.root_pos_w)[:, 2]
     origin_z = env.scene.env_origins[:, 2]
     gravity_b = tensor(robot.data.projected_gravity_b)
+    vel_gate = _summit_velocity_gate(env, command_name=command_name, asset_cfg=asset_cfg)
     return compute_on_summit_clean(
         root_z=root_z,
         origin_z=origin_z,
@@ -188,6 +289,7 @@ def on_summit_clean(env, asset_cfg, target_height: float = BASE_HEIGHT_TARGET_M)
         is_climb=is_climb,
         gravity_b=gravity_b,
         target_height=target_height,
+        vel_gate=vel_gate,
     )
 
 
@@ -198,14 +300,11 @@ def climb_aware_undesired_contacts(
     climb_threshold: float,
     climb_scale: float = 0.5,
 ) -> torch.Tensor:
-    """Strict contact penalty on flat/stairs/summit; allow light tactile probing during vertical ascent."""
+    """Strict contact penalty on flat/approach/stairs/summit; relax only in active wall-climbing zone."""
     normal_pen = go2_rewards.undesired_contacts(env, threshold=normal_threshold, sensor_cfg=sensor_cfg)
     climb_pen = go2_rewards.undesired_contacts(env, threshold=climb_threshold, sensor_cfg=sensor_cfg)
-    target_h = env_target_climb_height(env)
-    root_z = tensor(env.scene["robot"].data.root_pos_w)[:, 2]
-    origin_z = env.scene.env_origins[:, 2]
-    in_ascent = (target_h > 0.05) & (root_z < origin_z + target_h + CLIMB_SUMMIT_CLEARANCE_M)
-    return torch.where(in_ascent, climb_pen * float(climb_scale), normal_pen)
+    in_climb_zone = _active_climb_zone_mask(env)
+    return torch.where(in_climb_zone, climb_pen * float(climb_scale), normal_pen)
 
 
 def body_roll_l2(env, asset_cfg) -> torch.Tensor:
@@ -216,16 +315,12 @@ def body_roll_l2(env, asset_cfg) -> torch.Tensor:
 
 
 def flat_or_summit_orientation_l2(env, asset_cfg) -> torch.Tensor:
-    """Keep torso level (``g_x^2 + g_y^2``) on flat/stairs tiles and once standing on top of a platform."""
+    """Keep torso level on flat, stairs, flat approach floor, and summit; relax only when climbing wall."""
     robot = env.scene[asset_cfg.name]
     g_b = tensor(robot.data.projected_gravity_b)
     tilt = torch.sum(torch.square(g_b[:, :2]), dim=1)
-    target_h = env_target_climb_height(env)
-    root_z = tensor(robot.data.root_pos_w)[:, 2]
-    origin_z = env.scene.env_origins[:, 2]
-    on_non_climb = target_h <= 0.05
-    on_summit = (target_h > 0.05) & (root_z >= origin_z + target_h + CLIMB_SUMMIT_CLEARANCE_M)
-    return torch.where(on_non_climb | on_summit, tilt, torch.zeros_like(tilt))
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    return torch.where(in_climb_zone, torch.zeros_like(tilt), tilt)
 
 
 def flat_or_summit_base_height_l2(
@@ -236,7 +331,7 @@ def flat_or_summit_base_height_l2(
     x_range,
     y_range,
 ) -> torch.Tensor:
-    """Apply nominal base height regularization on flat/stairs or after landing on the summit."""
+    """Apply nominal base height regularization everywhere except active vertical wall climbing."""
     penalty = go2_rewards.base_height_l2(
         env,
         target_height=target_height,
@@ -245,12 +340,29 @@ def flat_or_summit_base_height_l2(
         x_range=x_range,
         y_range=y_range,
     )
-    target_h = env_target_climb_height(env)
-    root_z = tensor(env.scene[asset_cfg.name].data.root_pos_w)[:, 2]
-    origin_z = env.scene.env_origins[:, 2]
-    on_non_climb = target_h <= 0.05
-    on_summit = (target_h > 0.05) & (root_z >= origin_z + target_h + CLIMB_SUMMIT_CLEARANCE_M)
-    return torch.where(on_non_climb | on_summit, penalty, torch.zeros_like(penalty))
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
+    return torch.where(in_climb_zone, torch.zeros_like(penalty), penalty)
+
+
+def flat_or_summit_feet_regulation(
+    env,
+    base_height_target: float,
+    asset_cfg,
+    sensor_cfg,
+    x_range,
+    y_range,
+) -> torch.Tensor:
+    """Enforce symmetric foot clearance on flat, stairs, flat approach floor, and summit (prevents limping)."""
+    penalty = go2_rewards.feet_regulation(
+        env,
+        base_height_target=base_height_target,
+        asset_cfg=asset_cfg,
+        sensor_cfg=sensor_cfg,
+        x_range=x_range,
+        y_range=y_range,
+    )
+    in_climb_zone = _active_climb_zone_mask(env, sensor_cfg=sensor_cfg)
+    return torch.where(in_climb_zone, torch.zeros_like(penalty), penalty)
 
 
 __all__ = [
@@ -259,11 +371,13 @@ __all__ = [
     "climb_height_progress",
     "climb_summit_success",
     "compute_absolute_height_progress",
+    "compute_active_climb_zone",
     "compute_anti_dodge_lin_vel_exp",
     "compute_on_summit_clean",
     "compute_summit_success_pulse",
     "env_target_climb_height",
     "flat_or_summit_base_height_l2",
+    "flat_or_summit_feet_regulation",
     "flat_or_summit_orientation_l2",
     "on_summit_clean",
     "track_lin_vel_xy_anti_dodge",

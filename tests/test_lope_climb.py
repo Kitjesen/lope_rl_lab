@@ -17,12 +17,17 @@ for _src in (EXTENSION_SOURCE, RSL_RL_SOURCE):
 
 from lope_rl_lab.tasks.climb import config as climb_config
 from lope_rl_lab.tasks.climb.config import (
+    CLIMB_ACTIVE_ZONE_DZ_M,
+    CLIMB_ACTIVE_ZONE_SCAN_X_M,
+    CLIMB_ACTIVE_ZONE_SCAN_Y_M,
+    CLIMB_ACTIVE_ZONE_SPAN_M,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
     CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_DEMOTE_HEIGHT_RATIO,
     CLIMB_ENTROPY_COEF,
     CLIMB_EXPERIMENT_NAME,
+    CLIMB_FEET_REGULATION_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
     CLIMB_HEIGHT_PROGRESS_REF_M,
@@ -34,6 +39,7 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TASK_ID,
@@ -133,10 +139,16 @@ def _load_compute_climb_level_updates():
 
     go2_cur.TerrainLevelsVelGym = _StubTerrainLevelsVelGym
 
+    class _StubSceneEntityCfg:
+        def __init__(self, name, **kwargs):
+            self.name = name
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
     isaaclab = types.ModuleType("isaaclab")
     isaaclab_managers = types.ModuleType("isaaclab.managers")
     isaaclab_managers.ManagerTermBase = object
-    isaaclab_managers.SceneEntityCfg = object
+    isaaclab_managers.SceneEntityCfg = _StubSceneEntityCfg
     isaaclab_terrains = types.ModuleType("isaaclab.terrains")
     isaaclab_terrains.SubTerrainBaseCfg = object
     isaaclab_terrains.TerrainGeneratorCfg = object
@@ -172,6 +184,7 @@ def _load_compute_climb_level_updates():
         from lope_rl_lab.tasks.climb.mdp.curriculums import compute_climb_level_updates
         from lope_rl_lab.tasks.climb.mdp.rewards import (
             compute_absolute_height_progress,
+            compute_active_climb_zone,
             compute_anti_dodge_lin_vel_exp,
             compute_on_summit_clean,
             compute_summit_success_pulse,
@@ -183,6 +196,7 @@ def _load_compute_climb_level_updates():
     return (
         compute_climb_level_updates,
         compute_absolute_height_progress,
+        compute_active_climb_zone,
         compute_anti_dodge_lin_vel_exp,
         compute_summit_success_pulse,
         compute_on_summit_clean,
@@ -190,10 +204,11 @@ def _load_compute_climb_level_updates():
 
 
 class LopeClimbTests(unittest.TestCase):
-    def test_v5p1_teacher_student_config_has_summit_guidance_and_stair_protection(self):
+    def test_v5p2_vel_gated_summit_and_clean_approach_config(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
         self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
+        self.assertEqual(CLIMB_TERRAIN["size"], (11.0, 11.0))
         self.assertEqual(CLIMB_TERRAIN["num_rows"], 25)
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
         self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.2, 3.0))
@@ -203,14 +218,20 @@ class LopeClimbTests(unittest.TestCase):
         self.assertEqual(CLIMB_ENTROPY_COEF, 0.004)
         self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.0)
         self.assertEqual(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
-        # Guided climbing: capped progress + one-time upright summit milestone + posture-gated summit hold
+        # Guided climbing + v5.2 velocity-gated summit + active-wall-zone gait protection
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_REF_M, 0.50, places=6)
+        self.assertAlmostEqual(CLIMB_SUMMIT_HEIGHT_VEL_FLOOR, 0.20, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_SUCCESS_WEIGHT, 250.0, places=6)
         self.assertGreaterEqual(CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT, 0.75)
         self.assertAlmostEqual(CLIMB_ON_SUMMIT_CLEAN_WEIGHT, 1.8, places=6)
         self.assertAlmostEqual(CLIMB_TRACK_LIN_WEIGHT, 2.0, places=6)
         self.assertAlmostEqual(CLIMB_DEMOTE_HEIGHT_RATIO, 0.25, places=6)
+        self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SCAN_X_M, 0.50, places=6)
+        self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SCAN_Y_M, 0.35, places=6)
+        self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SPAN_M, 0.08, places=6)
+        self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_DZ_M, 0.08, places=6)
+        self.assertAlmostEqual(CLIMB_FEET_REGULATION_WEIGHT, -0.05, places=6)
         # Excessive overshoot / waving hacks & deadlocking stumble/symmetry terms stay removed
         for removed in (
             "CLIMB_RATCHET_PROGRESS_WEIGHT",
@@ -220,7 +241,7 @@ class LopeClimbTests(unittest.TestCase):
             "CLIMB_FEET_STUMBLE_WEIGHT",
         ):
             self.assertFalse(hasattr(climb_config, removed), f"{removed} should be removed")
-        # Stronger stair/flat orientation guardrail + clean stair shin clearance while ascent probing stays relaxed
+        # Stronger stair/flat/approach orientation guardrail + clean shin clearance while wall zone relaxes
         self.assertLessEqual(CLIMB_BODY_ROLL_WEIGHT, -1.5)
         self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -1.2)
         self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT, -5.0)
@@ -255,7 +276,7 @@ class LopeClimbTests(unittest.TestCase):
         self.assertEqual(diff_to_row(1.0), 24)
 
         for h in (0.15, 0.45, 0.70):
-            mesh, origin = build_ring(size=(9.0, 9.0), platform_width=2.6, wall_height=h)
+            mesh, origin = build_ring(size=CLIMB_TERRAIN["size"], platform_width=2.6, wall_height=h)
             self.assertTrue(np.isfinite(mesh.vertices).all())
             self.assertAlmostEqual(origin[2], 0.0, places=9)
             z_vals = np.unique(np.round(mesh.vertices[:, 2], 6))
@@ -263,7 +284,7 @@ class LopeClimbTests(unittest.TestCase):
             self.assertIn(0.0, z_vals.tolist())
 
             smesh, sorigin = build_stepped(
-                size=(9.0, 9.0), platform_width=2.6, total_height=h, mid_tread_width=0.70
+                size=CLIMB_TERRAIN["size"], platform_width=2.6, total_height=h, mid_tread_width=0.70
             )
             self.assertTrue(np.isfinite(smesh.vertices).all())
             self.assertAlmostEqual(sorigin[2], 0.0, places=9)
@@ -271,13 +292,14 @@ class LopeClimbTests(unittest.TestCase):
             self.assertAlmostEqual(float(sz_vals[-1]), h, places=6)
             self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
 
-    def test_climb_elevation_curriculum_and_v5_reward_helpers(self):
+    def test_climb_elevation_curriculum_and_v5p2_reward_helpers(self):
         import math
         import torch
 
         (
             compute_updates,
             abs_progress,
+            active_zone,
             anti_dodge_vel,
             summit_pulse,
             summit_clean,
@@ -288,7 +310,7 @@ class LopeClimbTests(unittest.TestCase):
         target_h = np.array([0.70, 0.70, 0.70, 0.70, 0.70, 0.0])
         is_climb = np.array([True, True, True, True, True, False])
         terminated = np.array([False, False, False, True, False, False])
-        max_dist = np.array([2.5, 2.0, 1.0, 2.8, 0.1, 5.0])
+        max_dist = np.array([2.5, 2.0, 1.0, 2.8, 0.1, 6.0])
         prog_dist = np.array([3.0, 2.5, 1.0, 3.0, 0.0, 10.0])
         cmd_dist = np.array([8.0, 8.0, 8.0, 8.0, 0.0, 12.0])
         up, down = compute_updates(
@@ -297,24 +319,43 @@ class LopeClimbTests(unittest.TestCase):
             is_climb_tile=is_climb,
             terminated=terminated,
             maximum_distance=max_dist,
-            terrain_length=8.0,
+            terrain_length=11.0,
             projected_move_distance=prog_dist,
             commanded_move_distance=cmd_dist,
         )
         self.assertEqual(up.tolist(), [True, False, False, False, False, True])
         self.assertEqual(down.tolist(), [False, False, True, True, False, False])
 
-        # Absolute height progress: taller platforms score strictly higher; overshoot capped at H
-        dz = torch.tensor([0.35, 0.55, 0.65, 0.90, 0.50], dtype=torch.float32)
-        th = torch.tensor([0.35, 0.35, 0.65, 0.65, 0.00], dtype=torch.float32)
-        ic = torch.tensor([True, True, True, True, False], dtype=torch.bool)
-        ur = torch.tensor([True, True, True, True, True], dtype=torch.bool)
-        scores = abs_progress(dz, th, ic, ur)
-        self.assertAlmostEqual(float(scores[0]), 0.70, places=5)
+        # Active climb zone detection:
+        # 0: flat/stairs tile near tall step -> False (never relaxes stairs/flat guardrails)
+        # 1: flat approach floor inside pit (span=0.0, dz=0.0) -> False (strict clean trot)
+        # 2: within 0.5 m of climb wall (span=0.35 >= 0.08, dz=0.0) -> True (allow rearing/shin probe)
+        # 3: actively lifting up wall (span=0.02, dz=0.20 >= 0.08) -> True
+        # 4: on summit near edge (span=0.70, dz=0.70, on_summit=True) -> False (strict clean summit trot)
+        zone = active_zone(
+            is_climb=torch.tensor([False, True, True, True, True], dtype=torch.bool),
+            on_summit=torch.tensor([False, False, False, False, True], dtype=torch.bool),
+            dz=torch.tensor([0.20, 0.0, 0.0, 0.20, 0.70], dtype=torch.float32),
+            local_terrain_span=torch.tensor([0.35, 0.0, 0.35, 0.02, 0.70], dtype=torch.float32),
+        )
+        self.assertEqual(zone.tolist(), [False, False, True, True, False])
+
+        # Absolute height progress: taller platforms score strictly higher; overshoot capped at H;
+        # velocity-gated ONLY after reaching summit so ascent is never penalized while summit freeze drops ~74%.
+        dz = torch.tensor([0.35, 0.55, 0.65, 0.90, 0.50, 0.65, 0.65], dtype=torch.float32)
+        th = torch.tensor([0.35, 0.35, 0.65, 0.65, 0.00, 0.65, 0.65], dtype=torch.float32)
+        ic = torch.tensor([True, True, True, True, False, True, True], dtype=torch.bool)
+        ur = torch.tensor([True, True, True, True, True, True, True], dtype=torch.bool)
+        os_mask = torch.tensor([False, False, False, False, False, True, True], dtype=torch.bool)
+        vg = torch.tensor([0.05, 0.05, 0.05, 0.05, 1.0, 1.0, 0.077], dtype=torch.float32)
+        scores = abs_progress(dz, th, ic, ur, on_summit=os_mask, vel_gate=vg)
+        self.assertAlmostEqual(float(scores[0]), 0.70, places=5)  # ascending -> full 1.0x even at low v
         self.assertAlmostEqual(float(scores[1]), 0.70, places=5)  # overshoot capped at 0.35 m
         self.assertAlmostEqual(float(scores[2]), 1.30, places=5)  # 65 cm > 35 cm
         self.assertAlmostEqual(float(scores[3]), 1.30, places=5)  # overshoot capped at 0.65 m
         self.assertAlmostEqual(float(scores[4]), 0.00, places=5)  # non-climb tile -> 0
+        self.assertAlmostEqual(float(scores[5]), 1.30, places=5)  # trotting on summit -> full 1.30
+        self.assertAlmostEqual(float(scores[6]), 1.30 * (0.20 + 0.80 * 0.077), places=4)  # frozen on summit -> ~0.34
 
         # Anti-dodge velocity tracking:
         # 0: straight forward along desired_yaw=0 -> 1.0
@@ -357,29 +398,33 @@ class LopeClimbTests(unittest.TestCase):
         self.assertEqual(pulse.tolist(), [1.0, 0.0, 0.0, 0.0, 0.0])
         self.assertEqual(updated.tolist(), [True, True, False, False, False])
 
-        # Posture-gated clean summit hold reward:
-        # 0: level & 0.30 m above 0.50 m deck (root_z=0.80) -> 1.0
+        # Posture- and velocity-gated clean summit reward:
+        # 0: level, 0.30 m above 0.50 m deck, trotting (vel_gate=1.0) -> 1.0
         # 1: heavily tilted on deck (gx=0.70, gz=-0.714) -> < 0.05
         # 2: bouncing +25 cm overshoot (root_z=1.05) -> < 0.05
         # 3: still in pit -> 0.0
-        root_z_c = torch.tensor([0.80, 0.80, 1.05, 0.30], dtype=torch.float32)
-        origin_z_c = torch.zeros(4, dtype=torch.float32)
-        target_h_c = torch.tensor([0.50, 0.50, 0.50, 0.50], dtype=torch.float32)
-        is_climb_c = torch.tensor([True, True, True, True], dtype=torch.bool)
+        # 4: level on deck but frozen (vel_gate=0.077) -> < 0.10 (blocks summit freeze)
+        root_z_c = torch.tensor([0.80, 0.80, 1.05, 0.30, 0.80], dtype=torch.float32)
+        origin_z_c = torch.zeros(5, dtype=torch.float32)
+        target_h_c = torch.tensor([0.50, 0.50, 0.50, 0.50, 0.50], dtype=torch.float32)
+        is_climb_c = torch.tensor([True, True, True, True, True], dtype=torch.bool)
         grav_c = torch.tensor(
             [
                 [0.0, 0.0, -1.0],
                 [0.70, 0.0, -0.7141],
                 [0.0, 0.0, -1.0],
                 [0.0, 0.0, -1.0],
+                [0.0, 0.0, -1.0],
             ],
             dtype=torch.float32,
         )
-        clean = summit_clean(root_z_c, origin_z_c, target_h_c, is_climb_c, grav_c, target_height=0.30)
+        vel_c = torch.tensor([1.0, 1.0, 1.0, 1.0, 0.077], dtype=torch.float32)
+        clean = summit_clean(root_z_c, origin_z_c, target_h_c, is_climb_c, grav_c, target_height=0.30, vel_gate=vel_c)
         self.assertAlmostEqual(float(clean[0]), 1.0, places=5)
         self.assertLess(float(clean[1]), 0.05)
         self.assertLess(float(clean[2]), 0.05)
         self.assertAlmostEqual(float(clean[3]), 0.0, places=5)
+        self.assertLess(float(clean[4]), 0.10)
 
     def test_pure_blind_asymmetric_ppo_trains_student_encoder_and_actor_directly(self):
         import torch

@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.1 teacher-student guided high-platform climbing (10 cm -> 70 cm) + GB stairs."""
+"""Pure-Python constants for v5.2 velocity-gated summit + clean-approach high-platform climbing (10 -> 70 cm)."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -10,10 +10,10 @@ CLIMB_NUM_ROWS = 25
 CLIMB_NUM_COLS = 16
 CLIMB_HEIGHT_RANGE_M = (0.10, 0.70)
 # Keep concurrent visual Teacher (50%) + blind Student (50%) under MoE-CTS so Teacher
-# retains full height-scan perception (distinguishing stairs vs vertical walls) while v5's
-# anti-dodge + summit rewards ensure both Teacher and blind Student actively climb.
+# retains full height-scan perception (distinguishing stairs vs vertical walls) while v5.2's
+# anti-dodge + velocity-gated summit rewards keep both Teacher and blind Student moving cleanly.
 CLIMB_TEACHER_ENV_RATIO = 0.5
-# Tempered entropy under two-segment MoE-CTS (surrogate weight 2.0): keeps std ~0.30-0.45
+# Tempered entropy under two-segment MoE-CTS (surrogate weight 2.0): keeps std ~0.30-0.42
 # with zero exploration blowup.
 CLIMB_ENTROPY_COEF = 0.004
 
@@ -25,7 +25,9 @@ CLIMB_BAD_ORIENTATION_LIMIT_RAD = 1.85
 CLIMB_HEIGHT_SCAN_OFFSET_X = 0.0
 
 CLIMB_TERRAIN = {
-    "size": (9.0, 9.0),
+    # 11 m x 11 m tiles give a wide 4.0-4.4 m summit landing deck around the 2.2-3.0 m pit so
+    # robots keep trotting briskly forward after summiting instead of braking to avoid edge drops.
+    "size": (11.0, 11.0),
     "border_width": 25.0,
     "num_rows": CLIMB_NUM_ROWS,
     "num_cols": CLIMB_NUM_COLS,
@@ -77,14 +79,24 @@ CLIMB_TRACK_LIN_WEIGHT = 2.0
 CLIMB_TRACK_YAW_WEIGHT = 1.0
 CLIMB_HEIGHT_PROGRESS_WEIGHT = 1.5
 CLIMB_HEIGHT_PROGRESS_REF_M = 0.50
+# Once on summit, scale height progress by (floor + (1 - floor) * vel_gate) so stopping still
+# on the summit loses 75%+ of the height bonus (eliminating both summit freeze & spawn freeze).
+CLIMB_SUMMIT_HEIGHT_VEL_FLOOR = 0.20
 CLIMB_SUMMIT_SUCCESS_WEIGHT = 250.0
 CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT = 0.80
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.12
+# Active wall-climb zone detection: posture/gait/contact guardrails stay 100% active across
+# flat approach floor, stairs, and summit; only relax within ~0.50 m of a vertical wall or while lifting.
+CLIMB_ACTIVE_ZONE_SCAN_X_M = 0.50
+CLIMB_ACTIVE_ZONE_SCAN_Y_M = 0.35
+CLIMB_ACTIVE_ZONE_SPAN_M = 0.08
+CLIMB_ACTIVE_ZONE_DZ_M = 0.08
 CLIMB_BODY_ROLL_WEIGHT = -2.0
 CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -1.5
 CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -8.0
+CLIMB_FEET_REGULATION_WEIGHT = -0.05
 CLIMB_ANG_VEL_XY_WEIGHT = -0.04
 CLIMB_JOINT_TORQUE_WEIGHT = -4.0e-5
 CLIMB_JOINT_ACC_WEIGHT = -2.0e-7
