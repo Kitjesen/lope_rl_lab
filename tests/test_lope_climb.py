@@ -10,12 +10,15 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION_SOURCE = ROOT / "source" / "lope_rl_lab"
-if str(EXTENSION_SOURCE) not in sys.path:
-    sys.path.insert(0, str(EXTENSION_SOURCE))
+RSL_RL_SOURCE = ROOT / "source" / "rsl_rl"
+for _src in (EXTENSION_SOURCE, RSL_RL_SOURCE):
+    if str(_src) not in sys.path:
+        sys.path.insert(0, str(_src))
 
 from lope_rl_lab.tasks.climb import config as climb_config
 from lope_rl_lab.tasks.climb.config import (
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
+    CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_DEMOTE_HEIGHT_RATIO,
     CLIMB_ENTROPY_COEF,
@@ -28,7 +31,11 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_HEIGHT_SCAN_OFFSET_X,
     CLIMB_HIP_POS_WEIGHT,
     CLIMB_JOINT_POS_WEIGHT,
+    CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
+    CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
+    CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TASK_ID,
     CLIMB_TEACHER_ENV_RATIO,
     CLIMB_TERRAIN,
@@ -163,31 +170,47 @@ def _load_compute_climb_level_updates():
             sys.modules.pop(mod, None)
     try:
         from lope_rl_lab.tasks.climb.mdp.curriculums import compute_climb_level_updates
-        from lope_rl_lab.tasks.climb.mdp.rewards import compute_absolute_height_progress
+        from lope_rl_lab.tasks.climb.mdp.rewards import (
+            compute_absolute_height_progress,
+            compute_anti_dodge_lin_vel_exp,
+            compute_on_summit_clean,
+            compute_summit_success_pulse,
+        )
     finally:
         for name in installed:
             sys.modules.pop(name, None)
         sys.modules.update(saved)
-    return compute_climb_level_updates, compute_absolute_height_progress
+    return (
+        compute_climb_level_updates,
+        compute_absolute_height_progress,
+        compute_anti_dodge_lin_vel_exp,
+        compute_summit_success_pulse,
+        compute_on_summit_clean,
+    )
 
 
 class LopeClimbTests(unittest.TestCase):
-    def test_balanced_config_keeps_single_gentle_progress_and_clean_posture(self):
+    def test_v5_blind_ppo_config_has_summit_guidance_and_clean_posture(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
         self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
         self.assertEqual(CLIMB_TERRAIN["num_rows"], 25)
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
-        self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.5)
+        self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.2, 3.0))
+        # Pure-blind asymmetric PPO eliminates teacher-student lookahead divergence
+        self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.0)
         self.assertEqual(CLIMB_ENTROPY_COEF, 0.005)
         self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.0)
         self.assertGreater(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
-        # Single gentle elevation progress strictly smaller than velocity tracking
-        self.assertGreater(CLIMB_HEIGHT_PROGRESS_WEIGHT, 0.0)
-        self.assertLess(CLIMB_HEIGHT_PROGRESS_WEIGHT, CLIMB_TRACK_LIN_WEIGHT * 0.5)
+        # Guided blind climbing: capped progress + one-time upright summit milestone + posture-gated summit hold
+        self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_REF_M, 0.50, places=6)
+        self.assertAlmostEqual(CLIMB_SUMMIT_SUCCESS_WEIGHT, 250.0, places=6)
+        self.assertGreaterEqual(CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT, 0.75)
+        self.assertAlmostEqual(CLIMB_ON_SUMMIT_CLEAN_WEIGHT, 1.8, places=6)
+        self.assertAlmostEqual(CLIMB_TRACK_LIN_WEIGHT, 2.0, places=6)
         self.assertAlmostEqual(CLIMB_DEMOTE_HEIGHT_RATIO, 0.25, places=6)
-        # Excessive climb hacks & deadlocking stumble/symmetry terms removed
+        # Excessive overshoot / waving hacks & deadlocking stumble/symmetry terms stay removed
         for removed in (
             "CLIMB_RATCHET_PROGRESS_WEIGHT",
             "CLIMB_ON_PLATFORM_BONUS_WEIGHT",
@@ -196,13 +219,15 @@ class LopeClimbTests(unittest.TestCase):
             "CLIMB_FEET_STUMBLE_WEIGHT",
         ):
             self.assertFalse(hasattr(climb_config, removed), f"{removed} should be removed")
-        # Core posture guardrails preserved while tactile wall contact is allowed
+        # Core posture guardrails preserved while tactile wall probing is relaxed during ascent
         self.assertLessEqual(CLIMB_BODY_ROLL_WEIGHT, -1.5)
         self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -0.5)
         self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT, -5.0)
         self.assertLessEqual(CLIMB_HIP_POS_WEIGHT, -0.08)
         self.assertLess(CLIMB_JOINT_POS_WEIGHT, 0.0)
         self.assertGreaterEqual(CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, 20.0)
+        self.assertGreater(CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N, CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N)
+        self.assertGreater(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 40.0)
         self.assertEqual(
             set(CLIMB_TERRAIN_MAX_COMMANDS),
             {"box_ring_up", "stepped_high_platform", "stairs_up", "flat"},
@@ -229,7 +254,7 @@ class LopeClimbTests(unittest.TestCase):
         self.assertEqual(diff_to_row(1.0), 24)
 
         for h in (0.15, 0.45, 0.70):
-            mesh, origin = build_ring(size=(9.0, 9.0), platform_width=3.8, wall_height=h)
+            mesh, origin = build_ring(size=(9.0, 9.0), platform_width=2.6, wall_height=h)
             self.assertTrue(np.isfinite(mesh.vertices).all())
             self.assertAlmostEqual(origin[2], 0.0, places=9)
             z_vals = np.unique(np.round(mesh.vertices[:, 2], 6))
@@ -237,7 +262,7 @@ class LopeClimbTests(unittest.TestCase):
             self.assertIn(0.0, z_vals.tolist())
 
             smesh, sorigin = build_stepped(
-                size=(9.0, 9.0), platform_width=3.6, total_height=h, mid_tread_width=0.70
+                size=(9.0, 9.0), platform_width=2.6, total_height=h, mid_tread_width=0.70
             )
             self.assertTrue(np.isfinite(smesh.vertices).all())
             self.assertAlmostEqual(sorigin[2], 0.0, places=9)
@@ -245,10 +270,17 @@ class LopeClimbTests(unittest.TestCase):
             self.assertAlmostEqual(float(sz_vals[-1]), h, places=6)
             self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
 
-    def test_climb_elevation_curriculum_rules(self):
+    def test_climb_elevation_curriculum_and_v5_reward_helpers(self):
+        import math
         import torch
 
-        compute_updates, abs_progress = _load_compute_climb_level_updates()
+        (
+            compute_updates,
+            abs_progress,
+            anti_dodge_vel,
+            summit_pulse,
+            summit_clean,
+        ) = _load_compute_climb_level_updates()
         # With demote_ratio=0.25 on H=0.70 (threshold=0.175):
         # 0: 0.62 >= 0.595 -> UP; 1: 0.25 (36% H) -> STAY; 2: 0.14 (20% H) -> DOWN; 3: flip -> DOWN
         max_z = np.array([0.62, 0.25, 0.14, 0.65, 0.05, 0.02])
@@ -282,6 +314,236 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(float(scores[2]), 1.30, places=5)  # 65 cm > 35 cm
         self.assertAlmostEqual(float(scores[3]), 1.30, places=5)  # overshoot capped at 0.65 m
         self.assertAlmostEqual(float(scores[4]), 0.00, places=5)  # non-climb tile -> 0
+
+        # Anti-dodge velocity tracking:
+        # 0: straight forward along desired_yaw=0 -> 1.0
+        # 1: 90-deg dodge parallel to wall (body vx=0.8, world vy=0.8 while desired_yaw=0) -> ~0.006
+        # 2: commanded 90-deg turn (desired_yaw=pi/2, world vy=0.8) -> 1.0
+        # 3: flat tile body-frame tracking (is_climb=False) -> 1.0
+        lin_b = torch.tensor([[0.8, 0.0], [0.8, 0.0], [0.8, 0.0], [0.8, 0.0]], dtype=torch.float32)
+        lin_w = torch.tensor([[0.8, 0.0], [0.0, 0.8], [0.0, 0.8], [0.0, 0.8]], dtype=torch.float32)
+        cmd_xy = torch.tensor([[0.8, 0.0]] * 4, dtype=torch.float32)
+        des_yaw = torch.tensor([0.0, 0.0, 0.5 * math.pi, 0.0], dtype=torch.float32)
+        climb_mask = torch.tensor([True, True, True, False], dtype=torch.bool)
+        vel_rew = anti_dodge_vel(lin_b, lin_w, cmd_xy, des_yaw, climb_mask, std=0.5)
+        self.assertAlmostEqual(float(vel_rew[0]), 1.0, places=5)
+        self.assertLess(float(vel_rew[1]), 0.01)
+        self.assertAlmostEqual(float(vel_rew[2]), 1.0, places=5)
+        self.assertAlmostEqual(float(vel_rew[3]), 1.0, places=5)
+
+        # One-time upright summit completion milestone:
+        # 0: first upright arrival -> 1.0 & marks reached
+        # 1: already reached -> 0.0 (no double farming)
+        # 2: tilted/flipped on summit (-gz=0.40) -> 0.0 & stays unreached
+        # 3: still in pit -> 0.0
+        # 4: flat tile -> 0.0
+        root_z = torch.tensor([0.80, 0.80, 0.80, 0.30, 0.80], dtype=torch.float32)
+        origin_z = torch.zeros(5, dtype=torch.float32)
+        target_h_t = torch.tensor([0.50, 0.50, 0.50, 0.50, 0.00], dtype=torch.float32)
+        is_climb_t = torch.tensor([True, True, True, True, False], dtype=torch.bool)
+        grav_b = torch.tensor(
+            [
+                [0.0, 0.0, -1.0],
+                [0.0, 0.0, -1.0],
+                [0.9165, 0.0, -0.40],
+                [0.0, 0.0, -1.0],
+                [0.0, 0.0, -1.0],
+            ],
+            dtype=torch.float32,
+        )
+        reached = torch.tensor([False, True, False, False, False], dtype=torch.bool)
+        pulse, updated = summit_pulse(root_z, origin_z, target_h_t, is_climb_t, grav_b, reached)
+        self.assertEqual(pulse.tolist(), [1.0, 0.0, 0.0, 0.0, 0.0])
+        self.assertEqual(updated.tolist(), [True, True, False, False, False])
+
+        # Posture-gated clean summit hold reward:
+        # 0: level & 0.30 m above 0.50 m deck (root_z=0.80) -> 1.0
+        # 1: heavily tilted on deck (gx=0.70, gz=-0.714) -> < 0.05
+        # 2: bouncing +25 cm overshoot (root_z=1.05) -> < 0.05
+        # 3: still in pit -> 0.0
+        root_z_c = torch.tensor([0.80, 0.80, 1.05, 0.30], dtype=torch.float32)
+        origin_z_c = torch.zeros(4, dtype=torch.float32)
+        target_h_c = torch.tensor([0.50, 0.50, 0.50, 0.50], dtype=torch.float32)
+        is_climb_c = torch.tensor([True, True, True, True], dtype=torch.bool)
+        grav_c = torch.tensor(
+            [
+                [0.0, 0.0, -1.0],
+                [0.70, 0.0, -0.7141],
+                [0.0, 0.0, -1.0],
+                [0.0, 0.0, -1.0],
+            ],
+            dtype=torch.float32,
+        )
+        clean = summit_clean(root_z_c, origin_z_c, target_h_c, is_climb_c, grav_c, target_height=0.30)
+        self.assertAlmostEqual(float(clean[0]), 1.0, places=5)
+        self.assertLess(float(clean[1]), 0.05)
+        self.assertLess(float(clean[2]), 0.05)
+        self.assertAlmostEqual(float(clean[3]), 0.0, places=5)
+
+    def test_pure_blind_asymmetric_ppo_trains_student_encoder_and_actor_directly(self):
+        import torch
+        from tensordict import TensorDict
+
+        stubbed = {}
+        if "isaaclab" not in sys.modules:
+            try:
+                import isaaclab  # noqa: F401
+            except ModuleNotFoundError:
+                isaaclab_mod = types.ModuleType("isaaclab")
+                isaaclab_utils = types.ModuleType("isaaclab.utils")
+                isaaclab_cc = types.ModuleType("isaaclab.utils.configclass")
+                isaaclab_cc.configclass = lambda cls: cls
+                isaaclab_utils.configclass = isaaclab_cc
+                isaaclab_mod.utils = isaaclab_utils
+                stubbed = {
+                    "isaaclab": isaaclab_mod,
+                    "isaaclab.utils": isaaclab_utils,
+                    "isaaclab.utils.configclass": isaaclab_cc,
+                }
+                sys.modules.update(stubbed)
+        try:
+            from lope_rl_lab.runners.timeout import terminal_timeout_reward
+            from rsl_rl.moe_cts.algorithm import MoECTS
+            from rsl_rl.moe_cts.modules.actor_critic import ActorCriticMoECTS
+            from rsl_rl.moe_cts.storage import MoeCtsRolloutStorage
+
+            torch.manual_seed(0)
+            num_envs = 8
+            steps = 4
+            policy_dim = 450
+            single_dim = 45
+            critic_dim = 275
+            num_actions = 12
+
+            def make_obs():
+                return TensorDict(
+                    {
+                        "policy": torch.randn(num_envs, policy_dim),
+                        "single_obs": torch.randn(num_envs, single_dim),
+                        "critic": torch.randn(num_envs, critic_dim),
+                    },
+                    batch_size=[num_envs],
+                )
+
+            obs = make_obs()
+            policy = ActorCriticMoECTS(
+                obs=obs,
+                obs_groups={"policy": ["policy"], "critic": ["critic"]},
+                num_actions=num_actions,
+                actor_hidden_dims=(32, 32),
+                critic_hidden_dims=(32, 32),
+                teacher_encoder_hidden_dims=(32, 16),
+                student_encoder_hidden_dims=(32, 16),
+                expert_num=4,
+                latent_dim=8,
+            )
+            storage = MoeCtsRolloutStorage(
+                num_envs=num_envs,
+                teacher_num_envs=0,
+                num_transitions_per_env=steps,
+                obs=obs,
+                actions_shape=[num_actions],
+                device="cpu",
+            )
+            alg = MoECTS(
+                policy=policy,
+                storage=storage,
+                num_envs=num_envs,
+                num_learning_epochs=2,
+                num_mini_batches=2,
+                teacher_env_ratio=0.0,
+                device="cpu",
+            )
+            self.assertTrue(alg.pure_blind_ppo)
+            self.assertEqual(alg.teacher_num_envs, 0)
+            self.assertEqual(alg.student_num_envs, num_envs)
+            self.assertEqual(alg.teacher_env_idxs.numel(), 0)
+            self.assertEqual(alg.student_env_idxs.tolist(), list(range(num_envs)))
+
+            before_student = [p.detach().clone() for p in policy.student_moe_encoder.parameters()]
+            before_actor = [p.detach().clone() for p in policy.actor.parameters()]
+            before_critic = [p.detach().clone() for p in policy.critic.parameters()]
+            before_teacher = [p.detach().clone() for p in policy.teacher_encoder.parameters()]
+
+            for step_idx in range(steps):
+                actions = alg.act(obs)
+                self.assertEqual(tuple(actions.shape), (num_envs, num_actions))
+                next_obs = make_obs()
+                rewards = torch.randn(num_envs)
+                dones = torch.zeros(num_envs)
+                extras = {}
+                if step_idx == steps - 1:
+                    dones[0] = 1.0
+                    extras = {
+                        "time_outs": dones.bool(),
+                        "final_obs": {
+                            "single_obs": next_obs["single_obs"],
+                            "critic": next_obs["critic"],
+                        },
+                    }
+                    rewards, extras, boot_count = terminal_timeout_reward(
+                        alg, rewards, dones, extras, torch.zeros(num_envs, dtype=torch.bool)
+                    )
+                    self.assertEqual(boot_count, 1)
+                alg.process_env_step(next_obs, rewards, dones, extras)
+                obs = next_obs
+
+            alg.compute_returns(obs)
+            losses = alg.update()
+            self.assertIn("surrogate", losses)
+            self.assertIn("value", losses)
+            self.assertIn("entropy", losses)
+            self.assertIn("mean_load_balance_loss", losses)
+            self.assertNotIn("mean_latent_loss", losses)
+            self.assertTrue(
+                any(not torch.equal(a, b) for a, b in zip(before_student, policy.student_moe_encoder.parameters())),
+                "student_moe_encoder must receive direct PPO gradients in pure_blind_ppo mode",
+            )
+            self.assertTrue(
+                any(not torch.equal(a, b) for a, b in zip(before_actor, policy.actor.parameters())),
+                "actor must update in pure_blind_ppo mode",
+            )
+            self.assertTrue(
+                any(not torch.equal(a, b) for a, b in zip(before_critic, policy.critic.parameters())),
+                "critic must update in pure_blind_ppo mode",
+            )
+            self.assertTrue(
+                all(torch.equal(a, b) for a, b in zip(before_teacher, policy.teacher_encoder.parameters())),
+                "teacher_encoder must remain untouched in pure_blind_ppo mode",
+            )
+
+            # Verify standard teacher_env_ratio=0.5 concurrent mode remains intact
+            obs_ts = make_obs()
+            storage_ts = MoeCtsRolloutStorage(
+                num_envs=num_envs,
+                teacher_num_envs=4,
+                num_transitions_per_env=steps,
+                obs=obs_ts,
+                actions_shape=[num_actions],
+                device="cpu",
+            )
+            alg_ts = MoECTS(
+                policy=policy,
+                storage=storage_ts,
+                num_envs=num_envs,
+                num_learning_epochs=1,
+                num_mini_batches=2,
+                teacher_env_ratio=0.5,
+                device="cpu",
+            )
+            self.assertFalse(alg_ts.pure_blind_ppo)
+            for _ in range(steps):
+                alg_ts.act(obs_ts)
+                next_obs_ts = make_obs()
+                alg_ts.process_env_step(next_obs_ts, torch.randn(num_envs), torch.zeros(num_envs), {})
+                obs_ts = next_obs_ts
+            alg_ts.compute_returns(obs_ts)
+            losses_ts = alg_ts.update()
+            self.assertIn("mean_latent_loss", losses_ts)
+            self.assertIn("mean_load_balance_loss", losses_ts)
+        finally:
+            for name in stubbed:
+                sys.modules.pop(name, None)
 
     def test_checkpoint_normalizer_accepts_warmstart_provenance_and_rejects_foreign(self):
         from lope_rl_lab.runners import FRESH_FORMAT, HISTORY_LAYOUT, UPSTREAM_COMMIT

@@ -1,4 +1,4 @@
-"""Climb-focused velocity command with per-episode max elevation progress tracking."""
+"""Climb-focused velocity command with peak elevation, summit completion, and desired-heading tracking."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -15,27 +15,45 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_ZERO_COMMAND_CURRICULUM,
 )
 from lope_rl_lab.tasks.locomotion.commands_cfg import LopeVelCommand, LopeVelCommandCfg
+from lope_rl_lab.tasks.locomotion.mdp.observations import tensor
 
 
 class LopeClimbVelCommand(LopeVelCommand):
-    """Extends LopeVelCommand with per-episode peak climb height tracking for climb curricula."""
+    """Extends LopeVelCommand with elevation progress, summit milestone state, and integrated desired yaw."""
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
         self.max_z_gain = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.z_ratchet_delta = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.desired_yaw = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.summit_reached = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+
+    def _resolve_env_ids(self, env_ids: Sequence[int] | slice | None):
+        if env_ids is None or isinstance(env_ids, slice):
+            return torch.arange(self.num_envs, device=self.device)[env_ids or slice(None)]
+        return env_ids
+
+    def _resample(self, env_ids: Sequence[int] | slice):
+        resolved = self._resolve_env_ids(env_ids)
+        super()._resample(env_ids)
+        if hasattr(self, "desired_yaw") and len(resolved) > 0:
+            self.desired_yaw[resolved] = tensor(self.robot.data.heading_w)[resolved]
 
     def reset(self, env_ids: Sequence[int] | slice | None = None):
-        if env_ids is None or isinstance(env_ids, slice):
-            resolved = torch.arange(self.num_envs, device=self.device)[env_ids or slice(None)]
-        else:
-            resolved = env_ids
-        self.max_z_gain[resolved] = 0.0
-        self.z_ratchet_delta[resolved] = 0.0
-        return super().reset(env_ids)
+        resolved = self._resolve_env_ids(env_ids)
+        if hasattr(self, "max_z_gain"):
+            self.max_z_gain[resolved] = 0.0
+            self.z_ratchet_delta[resolved] = 0.0
+            self.summit_reached[resolved] = False
+        result = super().reset(env_ids)
+        if hasattr(self, "desired_yaw") and len(resolved) > 0:
+            self.desired_yaw[resolved] = tensor(self.robot.data.heading_w)[resolved]
+        return result
 
     def _update_command(self):
         super()._update_command()
+        dt = float(self._env.step_dt)
+        self.desired_yaw.add_(self.velocity_command_b[:, 2] * dt)
         root_z = self.robot.data.root_pos_w.torch[:, 2]
         origin_z = self._env.scene.env_origins[:, 2]
         z_gain = torch.clamp(root_z - (origin_z + STANDING_HEIGHT_M), min=0.0)

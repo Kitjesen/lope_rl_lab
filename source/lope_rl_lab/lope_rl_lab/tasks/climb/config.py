@@ -1,4 +1,4 @@
-"""Pure-Python constants for balanced posture-aware Lope blind high-platform climbing (10 cm -> 70 cm)."""
+"""Pure-Python constants for v5 pure-blind asymmetric PPO high-platform climbing (10 cm -> 70 cm)."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -9,14 +9,16 @@ CLIMB_RESAMPLING_TIME_S = 8.0
 CLIMB_NUM_ROWS = 25
 CLIMB_NUM_COLS = 16
 CLIMB_HEIGHT_RANGE_M = (0.10, 0.70)
-CLIMB_TEACHER_ENV_RATIO = 0.5
+# Pure-blind asymmetric PPO: 100% blind student actors with end-to-end MoE PPO gradients +
+# full privileged 275-D height-scan critic. Eliminates visual-teacher vs blind-student split.
+CLIMB_TEACHER_ENV_RATIO = 0.0
 # Balanced exploration matching 9-terrain locomotion (neither blows up to 1.65 nor freezes at 0.22).
 CLIMB_ENTROPY_COEF = 0.005
 
 # Allow clean sagittal rearing (~85 deg) with small bounce margin while rejecting flips/rolls.
 CLIMB_BAD_ORIENTATION_LIMIT_RAD = 1.85
 
-# Teacher height scanner shifted +0.35 m forward (still 17x11=187 rays, symmetric in Y).
+# Privileged critic height scanner shifted +0.35 m forward (17x11=187 rays, symmetric in Y).
 CLIMB_HEIGHT_SCAN_OFFSET_X = 0.35
 
 CLIMB_TERRAIN = {
@@ -26,7 +28,9 @@ CLIMB_TERRAIN = {
     "num_cols": CLIMB_NUM_COLS,
     "max_init_terrain_level": 3,  # Init across L0..L3 (10.0, 12.5, 15.0, 17.5 cm)
     "height_range": CLIMB_HEIGHT_RANGE_M,
-    "platform_width_range": (3.2, 4.2),
+    # Tighter spawn pit (2.2-3.0 m) brings the robot to the vertical wall within 1.1-1.5 m
+    # and eliminates giant pit laps.
+    "platform_width_range": (2.2, 3.0),
     "mid_tread_width": 0.70,
     # Exact integer columns on num_cols=16:
     # 7 box_ring_up + 3 stepped_high_platform + 2 stairs_up + 4 flat (37.5% gait anchor)
@@ -59,19 +63,22 @@ CLIMB_ZERO_COMMAND_CURRICULUM = {
     "end_value": 0.10,
 }
 
-# Balanced recipe:
-# - Primary task stays standard velocity tracking (2.0 + 1.0).
-# - Single gentle elevation progress (+0.8, strictly capped at 1.0 -> zero overshoot leaping)
-#   so pure-blind Student prefers climbing up over sidestepping along walls.
-# - No ratchet spike, no +4.0 summit bonus, no front_reach hack, no bilateral symmetry custom term,
-#   and no feet_stumble deadlock on blind wall contact.
+# v5 blind-climb guidance + clean-posture recipe:
+# - Anti-dodge desired-heading linear velocity tracking (+2.0) + yaw tracking (+1.0):
+#   turning 90 deg to run parallel along a wall collapses velocity reward to ~0.01.
+# - Dense capped elevation progress (+1.5, capped at H -> zero overshoot leaping).
+# - One-time upright summit completion milestone (+250.0 * dt = +5.0 per episode).
+# - Posture-gated clean summit reward (+1.8/step, full score only when level & near 29.5 cm).
+# - Strict posture guardrails preserved while light tactile shin probing is allowed during ascent.
 CLIMB_TRACK_LIN_WEIGHT = 2.0
 CLIMB_TRACK_YAW_WEIGHT = 1.0
-# Absolute elevation progress: min(clamp(dz, 0), H) / CLIMB_HEIGHT_PROGRESS_REF_M.
-# Strictly capped at platform height H (zero overshoot bonus), yet taller walls (60-70 cm)
-# pay strictly more than low steps (35 cm), preventing curriculum-retreat reward inversion.
-CLIMB_HEIGHT_PROGRESS_WEIGHT = 0.8
+CLIMB_HEIGHT_PROGRESS_WEIGHT = 1.5
 CLIMB_HEIGHT_PROGRESS_REF_M = 0.50
+CLIMB_SUMMIT_SUCCESS_WEIGHT = 250.0
+CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT = 0.80
+CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
+CLIMB_ON_SUMMIT_TILT_STD = 0.35
+CLIMB_ON_SUMMIT_HEIGHT_STD = 0.12
 CLIMB_BODY_ROLL_WEIGHT = -2.0
 CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -0.8
 CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -8.0
@@ -84,8 +91,12 @@ CLIMB_ACTION_RATE_WEIGHT = -0.012
 CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.012
 CLIMB_FEET_SLIDE_WEIGHT = -0.08
 CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 25.0
+CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 60.0
+CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.5
 CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.15
 CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
+CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 80.0
+CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.4
 CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
 CLIMB_HIP_POS_WEIGHT = -0.10
 CLIMB_JOINT_POS_WEIGHT = -0.015

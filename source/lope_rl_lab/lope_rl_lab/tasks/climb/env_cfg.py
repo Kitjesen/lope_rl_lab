@@ -26,6 +26,8 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_ACTION_SMOOTHNESS_WEIGHT,
     CLIMB_ANG_VEL_XY_WEIGHT,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
+    CLIMB_BASE_ASCENT_CONTACT_SCALE,
+    CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_BODY_ROLL_WEIGHT,
@@ -41,8 +43,12 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_JOINT_POS_WEIGHT,
     CLIMB_JOINT_POWER_WEIGHT,
     CLIMB_JOINT_TORQUE_WEIGHT,
+    CLIMB_LEG_ASCENT_CONTACT_SCALE,
+    CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
+    CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
     CLIMB_TRACK_YAW_WEIGHT,
@@ -50,9 +56,13 @@ from lope_rl_lab.tasks.climb.config import (
 from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
 from lope_rl_lab.tasks.climb.mdp.rewards import (
     body_roll_l2,
+    climb_aware_undesired_contacts,
     climb_height_progress,
+    climb_summit_success,
     flat_or_summit_base_height_l2,
     flat_or_summit_orientation_l2,
+    on_summit_clean,
+    track_lin_vel_xy_anti_dodge,
 )
 from lope_rl_lab.tasks.climb.terrain_cfg import LopeTerrainImporterCfg, climb_terrain_cfg
 from lope_rl_lab.tasks.locomotion.config import (
@@ -84,12 +94,12 @@ HEIGHT_SENSOR = SceneEntityCfg("height_scanner")
 
 @configclass
 class ClimbRewardsCfg:
-    """Velocity tracking + single capped elevation progress + clean posture guardrails."""
+    """Anti-dodge velocity tracking + climb guidance + upright summit success + clean posture guardrails."""
 
     track_lin_vel_xy_exp = RewardTermCfg(
-        func=go2_rewards.track_lin_vel_xy_exp,
+        func=track_lin_vel_xy_anti_dodge,
         weight=CLIMB_TRACK_LIN_WEIGHT,
-        params={"command_name": "base_velocity", "std": TRACK_LIN_STD},
+        params={"command_name": "base_velocity", "std": TRACK_LIN_STD, "asset_cfg": ROBOT},
     )
     track_ang_vel_z_exp = RewardTermCfg(
         func=go2_rewards.track_ang_vel_z_exp,
@@ -99,6 +109,16 @@ class ClimbRewardsCfg:
     climb_height_progress = RewardTermCfg(
         func=climb_height_progress,
         weight=CLIMB_HEIGHT_PROGRESS_WEIGHT,
+    )
+    climb_summit_success = RewardTermCfg(
+        func=climb_summit_success,
+        weight=CLIMB_SUMMIT_SUCCESS_WEIGHT,
+        params={"command_name": "base_velocity"},
+    )
+    on_summit_clean = RewardTermCfg(
+        func=on_summit_clean,
+        weight=CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+        params={"asset_cfg": ROBOT, "target_height": BASE_HEIGHT_TARGET_M},
     )
     body_roll_l2 = RewardTermCfg(
         func=body_roll_l2,
@@ -161,14 +181,24 @@ class ClimbRewardsCfg:
         params={"sensor_cfg": FOOT_CONTACTS, "asset_cfg": FEET},
     )
     leg_undesired_contacts = RewardTermCfg(
-        func=go2_rewards.undesired_contacts,
+        func=climb_aware_undesired_contacts,
         weight=CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
-        params={"threshold": CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, "sensor_cfg": LEG_CONTACTS},
+        params={
+            "normal_threshold": CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
+            "climb_threshold": CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
+            "climb_scale": CLIMB_LEG_ASCENT_CONTACT_SCALE,
+            "sensor_cfg": LEG_CONTACTS,
+        },
     )
     base_undesired_contacts = RewardTermCfg(
-        func=go2_rewards.undesired_contacts,
+        func=climb_aware_undesired_contacts,
         weight=CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
-        params={"threshold": CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N, "sensor_cfg": BASE_CONTACT},
+        params={
+            "normal_threshold": CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
+            "climb_threshold": CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
+            "climb_scale": CLIMB_BASE_ASCENT_CONTACT_SCALE,
+            "sensor_cfg": BASE_CONTACT,
+        },
     )
     hip_pos_penalty_l1 = RewardTermCfg(
         func=go2_rewards.joint_pos_penalty_l1,
@@ -227,7 +257,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_balanced_abs_10_70cm_v4"
+    lope_terrain_schema: str = "lope_climb_blind_ppo_summit_10_70cm_v5"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):
