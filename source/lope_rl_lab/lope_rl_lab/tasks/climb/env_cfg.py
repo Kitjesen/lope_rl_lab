@@ -35,6 +35,10 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_FEET_REGULATION_WEIGHT,
     CLIMB_FEET_SLIDE_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
     CLIMB_HEIGHT_PROGRESS_WEIGHT,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
@@ -62,6 +66,7 @@ from lope_rl_lab.tasks.climb.mdp.rewards import (
     climb_summit_success,
     flat_or_summit_base_height_l2,
     flat_or_summit_feet_regulation,
+    flat_or_summit_joint_deviation_l2,
     flat_or_summit_orientation_l2,
     on_summit_clean,
     track_lin_vel_xy_anti_dodge,
@@ -214,6 +219,24 @@ class ClimbRewardsCfg:
             "sensor_cfg": BASE_CONTACT,
         },
     )
+    flat_or_summit_hip_pos_l2 = RewardTermCfg(
+        func=flat_or_summit_joint_deviation_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT,
+        params={"asset_cfg": HIPS, "deadband_rad": 0.0},
+    )
+    flat_or_summit_joint_excess_l2 = RewardTermCfg(
+        func=flat_or_summit_joint_deviation_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT,
+        params={
+            "asset_cfg": THIGH_CALF,
+            "deadband_rad": CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD,
+        },
+    )
+    flat_or_summit_joint_pos_l2 = RewardTermCfg(
+        func=flat_or_summit_joint_deviation_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT,
+        params={"asset_cfg": THIGH_CALF, "deadband_rad": 0.0},
+    )
     hip_pos_penalty_l1 = RewardTermCfg(
         func=go2_rewards.joint_pos_penalty_l1,
         weight=CLIMB_HIP_POS_WEIGHT,
@@ -271,7 +294,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p2_vel_gated_summit_clean_gait_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p3_clean_posture_lock_stairs_heading_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

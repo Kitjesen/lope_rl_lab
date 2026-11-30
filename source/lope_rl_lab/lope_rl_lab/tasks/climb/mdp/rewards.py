@@ -25,11 +25,12 @@ from lope_rl_lab.tasks.locomotion.config import TRACK_LIN_STD
 from lope_rl_lab.tasks.locomotion.mdp.observations import tensor
 
 _CLIMB_SUB_TERRAINS = ("box_ring_up", "stepped_high_platform")
+_HEADING_LOCKED_SUB_TERRAINS = ("box_ring_up", "stepped_high_platform", "stairs_up")
 _HEIGHT_SENSOR_CFG = SceneEntityCfg("height_scanner")
 
 
 def _build_climb_tile_lookup(env):
-    """Cache per-row target heights and per-column high-platform mask on ``env``."""
+    """Cache per-row target heights and per-column climb / heading-locked masks on ``env``."""
     cache = getattr(env, "_lope_climb_lookup", None)
     if cache is not None:
         return cache
@@ -50,20 +51,22 @@ def _build_climb_tile_lookup(env):
     props = props / torch.clamp(props.sum(), min=1.0e-9)
     cum = torch.cumsum(props, dim=0)
     col_is_climb = torch.zeros(num_cols, dtype=torch.bool, device=env.device)
+    col_is_heading_locked = torch.zeros(num_cols, dtype=torch.bool, device=env.device)
     for col in range(num_cols):
         edge = (col + 0.5) / float(num_cols)
         sub_idx = int(torch.searchsorted(cum, torch.tensor(edge, dtype=torch.float64)).item())
         sub_idx = min(sub_idx, len(names) - 1)
         col_is_climb[col] = names[sub_idx] in _CLIMB_SUB_TERRAINS
+        col_is_heading_locked[col] = names[sub_idx] in _HEADING_LOCKED_SUB_TERRAINS
 
-    cache = (row_heights, col_is_climb)
+    cache = (row_heights, col_is_climb, col_is_heading_locked)
     env._lope_climb_lookup = cache
     return cache
 
 
 def env_target_climb_height(env) -> torch.Tensor:
     """Return per-env target wall height ``H`` in meters (``0.0`` on flat/stairs tiles)."""
-    row_heights, col_is_climb = _build_climb_tile_lookup(env)
+    row_heights, col_is_climb, _ = _build_climb_tile_lookup(env)
     terrain = env.scene.terrain
     levels = terrain.terrain_levels.long().clamp(0, len(row_heights) - 1)
     types = terrain.terrain_types.long().clamp(0, len(col_is_climb) - 1)
@@ -71,12 +74,19 @@ def env_target_climb_height(env) -> torch.Tensor:
     return torch.where(col_is_climb[types], heights, torch.zeros_like(heights))
 
 
-def compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, desired_yaw, is_climb, std: float):
-    """Pure tensor helper: world-heading-aligned velocity tracking on climb tiles, body-frame elsewhere.
+def env_is_heading_locked(env) -> torch.Tensor:
+    """Return True on high-platform AND stairs tiles so uncommanded sideways/180-deg dodging is blocked."""
+    _, _, col_is_heading_locked = _build_climb_tile_lookup(env)
+    terrain = env.scene.terrain
+    types = terrain.terrain_types.long().clamp(0, len(col_is_heading_locked) - 1)
+    return col_is_heading_locked[types]
 
-    When commanded straight forward into a vertical wall, turning 90 deg to run parallel along
-    the wall produces ~0.01 reward instead of full +1.0, closing the wall-dodging exploit while
-    leaving flat/stairs tracking and commanded yaw turns completely unchanged.
+
+def compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, desired_yaw, is_heading_locked, std: float):
+    """Pure tensor helper: world-heading-aligned velocity tracking on climb/stairs tiles, body-frame on flat.
+
+    When commanded straight forward into a vertical wall or steep stairs, turning sideways or 180 deg
+    to dodge along/away from the obstacle collapses velocity reward instead of farming body-frame vx.
     """
     err_body = torch.sum(torch.square(cmd_xy - lin_vel_b[:, :2]), dim=1)
     cy = torch.cos(desired_yaw)
@@ -84,20 +94,19 @@ def compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, desired_yaw, is
     des_vx_w = cy * cmd_xy[:, 0] - sy * cmd_xy[:, 1]
     des_vy_w = sy * cmd_xy[:, 0] + cy * cmd_xy[:, 1]
     err_world = torch.square(des_vx_w - lin_vel_w[:, 0]) + torch.square(des_vy_w - lin_vel_w[:, 1])
-    error = torch.where(is_climb, err_world, err_body)
+    error = torch.where(is_heading_locked, err_world, err_body)
     return torch.exp(-error / (float(std) ** 2))
 
 
 def track_lin_vel_xy_anti_dodge(env, std: float, command_name: str, asset_cfg) -> torch.Tensor:
-    """Velocity tracking that blocks 90-degree wall dodging on climb tiles."""
+    """Velocity tracking that blocks uncommanded sideways/180-deg dodging on climb walls and stairs."""
     robot = env.scene[asset_cfg.name]
     cmd = env.command_manager.get_term(command_name)
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     lin_vel_b = tensor(robot.data.root_lin_vel_b)
     lin_vel_w = tensor(robot.data.root_lin_vel_w)
-    target_h = env_target_climb_height(env)
-    is_climb = target_h > 0.05
-    return compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, cmd.desired_yaw, is_climb, std)
+    heading_locked = env_is_heading_locked(env)
+    return compute_anti_dodge_lin_vel_exp(lin_vel_b, lin_vel_w, cmd_xy, cmd.desired_yaw, heading_locked, std)
 
 
 def compute_active_climb_zone(
@@ -365,6 +374,24 @@ def flat_or_summit_feet_regulation(
     return torch.where(in_climb_zone, torch.zeros_like(penalty), penalty)
 
 
+def compute_deadband_joint_deviation_l2(joint_dev, deadband_rad: float = 0.0):
+    """Pure tensor helper: sum of squared joint deviation beyond a symmetric trotting deadband."""
+    if float(deadband_rad) > 0.0:
+        excess = torch.clamp(torch.abs(joint_dev) - float(deadband_rad), min=0.0)
+    else:
+        excess = joint_dev
+    return torch.sum(torch.square(excess), dim=1)
+
+
+def flat_or_summit_joint_deviation_l2(env, asset_cfg, deadband_rad: float = 0.0) -> torch.Tensor:
+    """Lock clean dog leg posture on flat/approach/stairs/summit while staying 0 in active wall-climb zone."""
+    robot = env.scene[asset_cfg.name]
+    joint_dev = (tensor(robot.data.joint_pos) - tensor(robot.data.default_joint_pos))[:, asset_cfg.joint_ids]
+    penalty = compute_deadband_joint_deviation_l2(joint_dev, deadband_rad=deadband_rad)
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    return torch.where(in_climb_zone, torch.zeros_like(penalty), penalty)
+
+
 __all__ = [
     "body_roll_l2",
     "climb_aware_undesired_contacts",
@@ -373,11 +400,14 @@ __all__ = [
     "compute_absolute_height_progress",
     "compute_active_climb_zone",
     "compute_anti_dodge_lin_vel_exp",
+    "compute_deadband_joint_deviation_l2",
     "compute_on_summit_clean",
     "compute_summit_success_pulse",
+    "env_is_heading_locked",
     "env_target_climb_height",
     "flat_or_summit_base_height_l2",
     "flat_or_summit_feet_regulation",
+    "flat_or_summit_joint_deviation_l2",
     "flat_or_summit_orientation_l2",
     "on_summit_clean",
     "track_lin_vel_xy_anti_dodge",

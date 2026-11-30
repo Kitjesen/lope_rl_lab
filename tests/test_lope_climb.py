@@ -28,7 +28,12 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_ENTROPY_COEF,
     CLIMB_EXPERIMENT_NAME,
     CLIMB_FEET_REGULATION_WEIGHT,
+    CLIMB_FEET_SLIDE_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
     CLIMB_HEIGHT_PROGRESS_REF_M,
     CLIMB_HEIGHT_PROGRESS_WEIGHT,
@@ -183,9 +188,11 @@ def _load_compute_climb_level_updates():
     try:
         from lope_rl_lab.tasks.climb.mdp.curriculums import compute_climb_level_updates
         from lope_rl_lab.tasks.climb.mdp.rewards import (
+            _HEADING_LOCKED_SUB_TERRAINS,
             compute_absolute_height_progress,
             compute_active_climb_zone,
             compute_anti_dodge_lin_vel_exp,
+            compute_deadband_joint_deviation_l2,
             compute_on_summit_clean,
             compute_summit_success_pulse,
         )
@@ -198,13 +205,15 @@ def _load_compute_climb_level_updates():
         compute_absolute_height_progress,
         compute_active_climb_zone,
         compute_anti_dodge_lin_vel_exp,
+        compute_deadband_joint_deviation_l2,
         compute_summit_success_pulse,
         compute_on_summit_clean,
+        _HEADING_LOCKED_SUB_TERRAINS,
     )
 
 
 class LopeClimbTests(unittest.TestCase):
-    def test_v5p2_vel_gated_summit_and_clean_approach_config(self):
+    def test_v5p3_posture_locked_vel_gated_config(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
         self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
@@ -218,7 +227,7 @@ class LopeClimbTests(unittest.TestCase):
         self.assertEqual(CLIMB_ENTROPY_COEF, 0.004)
         self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.0)
         self.assertEqual(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
-        # Guided climbing + v5.2 velocity-gated summit + active-wall-zone gait protection
+        # Guided climbing + v5.2 velocity-gated summit + v5.3 non-climb quadratic posture lock
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_REF_M, 0.50, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_HEIGHT_VEL_FLOOR, 0.20, places=6)
@@ -231,7 +240,13 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SCAN_Y_M, 0.35, places=6)
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SPAN_M, 0.08, places=6)
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_DZ_M, 0.08, places=6)
-        self.assertAlmostEqual(CLIMB_FEET_REGULATION_WEIGHT, -0.05, places=6)
+        self.assertAlmostEqual(CLIMB_FEET_REGULATION_WEIGHT, -0.25, places=6)
+        self.assertAlmostEqual(CLIMB_FEET_SLIDE_WEIGHT, -0.15, places=6)
+        self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -2.5, places=6)
+        self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT, -2.5, places=6)
+        self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD, 0.35, places=6)
+        self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT, -1.5, places=6)
+        self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT, -0.12, places=6)
         # Excessive overshoot / waving hacks & deadlocking stumble/symmetry terms stay removed
         for removed in (
             "CLIMB_RATCHET_PROGRESS_WEIGHT",
@@ -292,7 +307,7 @@ class LopeClimbTests(unittest.TestCase):
             self.assertAlmostEqual(float(sz_vals[-1]), h, places=6)
             self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
 
-    def test_climb_elevation_curriculum_and_v5p2_reward_helpers(self):
+    def test_climb_elevation_curriculum_and_v5p3_reward_helpers(self):
         import math
         import torch
 
@@ -301,9 +316,34 @@ class LopeClimbTests(unittest.TestCase):
             abs_progress,
             active_zone,
             anti_dodge_vel,
+            deadband_l2,
             summit_pulse,
             summit_clean,
+            heading_locked_terrains,
         ) = _load_compute_climb_level_updates()
+        # Stairs must share anti-dodge heading lock with climb tiles; flat remains free body-frame.
+        self.assertEqual(
+            set(heading_locked_terrains),
+            {"box_ring_up", "stepped_high_platform", "stairs_up"},
+        )
+        # Deadband L2 joint posture lock:
+        # 0: normal trotting swing (<= 0.35 rad) -> 0.0 excess penalty
+        # 1: stretched-forward scorpion claw (+0.95 rad on 1 joint) -> (0.95 - 0.35)^2 = 0.36
+        # 2: pure L2 (deadband=0) on 4 splayed hips (0.45 rad each) -> 4 * 0.45^2 = 0.81
+        jdev = torch.tensor(
+            [
+                [0.25, -0.30, 0.15, -0.20],
+                [0.95, 0.10, -0.20, 0.05],
+                [0.45, -0.45, 0.45, -0.45],
+            ],
+            dtype=torch.float32,
+        )
+        ex = deadband_l2(jdev, deadband_rad=0.35)
+        self.assertAlmostEqual(float(ex[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(ex[1]), 0.36, places=5)
+        self.assertAlmostEqual(float(ex[2]), 0.04, places=5)
+        pure = deadband_l2(jdev, deadband_rad=0.0)
+        self.assertAlmostEqual(float(pure[2]), 0.81, places=5)
         # With demote_ratio=0.25 on H=0.70 (threshold=0.175):
         # 0: 0.62 >= 0.595 -> UP; 1: 0.25 (36% H) -> STAY; 2: 0.14 (20% H) -> DOWN; 3: flip -> DOWN
         max_z = np.array([0.62, 0.25, 0.14, 0.65, 0.05, 0.02])

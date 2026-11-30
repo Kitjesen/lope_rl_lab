@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.2 velocity-gated summit + clean-approach high-platform climbing (10 -> 70 cm)."""
+"""Pure-Python constants for v5.3 posture-locked + velocity-gated high-platform climbing (10 -> 70 cm)."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -94,9 +94,15 @@ CLIMB_ACTIVE_ZONE_SCAN_Y_M = 0.35
 CLIMB_ACTIVE_ZONE_SPAN_M = 0.08
 CLIMB_ACTIVE_ZONE_DZ_M = 0.08
 CLIMB_BODY_ROLL_WEIGHT = -2.0
-CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -1.5
+CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -2.5
 CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -8.0
-CLIMB_FEET_REGULATION_WEIGHT = -0.05
+CLIMB_FEET_REGULATION_WEIGHT = -0.25
+# Quadratic non-climb posture locks (active on flat, approach floor, stairs, and summit; off in active wall zone):
+# eliminates crab-splayed hips and stretched-forward "wall-probing" scorpion legs without restricting 70 cm wall reach.
+CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT = -2.5
+CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD = 0.35
+CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT = -1.5
+CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT = -0.12
 CLIMB_ANG_VEL_XY_WEIGHT = -0.04
 CLIMB_JOINT_TORQUE_WEIGHT = -4.0e-5
 CLIMB_JOINT_ACC_WEIGHT = -2.0e-7
@@ -104,7 +110,7 @@ CLIMB_JOINT_POWER_WEIGHT = -1.2e-5
 CLIMB_JOINT_POS_LIMITS_WEIGHT = -2.0
 CLIMB_ACTION_RATE_WEIGHT = -0.012
 CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.012
-CLIMB_FEET_SLIDE_WEIGHT = -0.08
+CLIMB_FEET_SLIDE_WEIGHT = -0.15
 CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 15.0
 CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 60.0
 CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.25
