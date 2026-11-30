@@ -190,19 +190,20 @@ def _load_compute_climb_level_updates():
 
 
 class LopeClimbTests(unittest.TestCase):
-    def test_v5_blind_ppo_config_has_summit_guidance_and_clean_posture(self):
+    def test_v5p1_teacher_student_config_has_summit_guidance_and_stair_protection(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
         self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
         self.assertEqual(CLIMB_TERRAIN["num_rows"], 25)
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
         self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.2, 3.0))
-        # Pure-blind asymmetric PPO eliminates teacher-student lookahead divergence
-        self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.0)
-        self.assertEqual(CLIMB_ENTROPY_COEF, 0.005)
+        self.assertEqual(CLIMB_TERRAIN["stairs_up_proportion"], 0.25)
+        # Keep visual Teacher (50%) + blind Student (50%) with centered height scanner
+        self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.5)
+        self.assertEqual(CLIMB_ENTROPY_COEF, 0.004)
         self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.0)
-        self.assertGreater(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
-        # Guided blind climbing: capped progress + one-time upright summit milestone + posture-gated summit hold
+        self.assertEqual(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
+        # Guided climbing: capped progress + one-time upright summit milestone + posture-gated summit hold
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_REF_M, 0.50, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_SUCCESS_WEIGHT, 250.0, places=6)
@@ -219,13 +220,13 @@ class LopeClimbTests(unittest.TestCase):
             "CLIMB_FEET_STUMBLE_WEIGHT",
         ):
             self.assertFalse(hasattr(climb_config, removed), f"{removed} should be removed")
-        # Core posture guardrails preserved while tactile wall probing is relaxed during ascent
+        # Stronger stair/flat orientation guardrail + clean stair shin clearance while ascent probing stays relaxed
         self.assertLessEqual(CLIMB_BODY_ROLL_WEIGHT, -1.5)
-        self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -0.5)
+        self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -1.2)
         self.assertLessEqual(CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT, -5.0)
         self.assertLessEqual(CLIMB_HIP_POS_WEIGHT, -0.08)
         self.assertLess(CLIMB_JOINT_POS_WEIGHT, 0.0)
-        self.assertGreaterEqual(CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, 20.0)
+        self.assertGreaterEqual(CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, 12.0)
         self.assertGreater(CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N, CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N)
         self.assertGreater(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 40.0)
         self.assertEqual(

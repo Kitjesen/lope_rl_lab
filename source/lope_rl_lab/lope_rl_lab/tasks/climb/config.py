@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5 pure-blind asymmetric PPO high-platform climbing (10 cm -> 70 cm)."""
+"""Pure-Python constants for v5.1 teacher-student guided high-platform climbing (10 cm -> 70 cm) + GB stairs."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -9,17 +9,20 @@ CLIMB_RESAMPLING_TIME_S = 8.0
 CLIMB_NUM_ROWS = 25
 CLIMB_NUM_COLS = 16
 CLIMB_HEIGHT_RANGE_M = (0.10, 0.70)
-# Pure-blind asymmetric PPO: 100% blind student actors with end-to-end MoE PPO gradients +
-# full privileged 275-D height-scan critic. Eliminates visual-teacher vs blind-student split.
-CLIMB_TEACHER_ENV_RATIO = 0.0
-# Balanced exploration matching 9-terrain locomotion (neither blows up to 1.65 nor freezes at 0.22).
-CLIMB_ENTROPY_COEF = 0.005
+# Keep concurrent visual Teacher (50%) + blind Student (50%) under MoE-CTS so Teacher
+# retains full height-scan perception (distinguishing stairs vs vertical walls) while v5's
+# anti-dodge + summit rewards ensure both Teacher and blind Student actively climb.
+CLIMB_TEACHER_ENV_RATIO = 0.5
+# Tempered entropy under two-segment MoE-CTS (surrogate weight 2.0): keeps std ~0.30-0.45
+# with zero exploration blowup.
+CLIMB_ENTROPY_COEF = 0.004
 
 # Allow clean sagittal rearing (~85 deg) with small bounce margin while rejecting flips/rolls.
 CLIMB_BAD_ORIENTATION_LIMIT_RAD = 1.85
 
-# Privileged critic height scanner shifted +0.35 m forward (17x11=187 rays, symmetric in Y).
-CLIMB_HEIGHT_SCAN_OFFSET_X = 0.35
+# Centered 1.6 m x 1.0 m height scanner (still sees +0.80 m ahead for Teacher while measuring
+# true ground elevation directly under the robot belly on stairs_up, avoiding phantom upward bias).
+CLIMB_HEIGHT_SCAN_OFFSET_X = 0.0
 
 CLIMB_TERRAIN = {
     "size": (9.0, 9.0),
@@ -33,11 +36,11 @@ CLIMB_TERRAIN = {
     "platform_width_range": (2.2, 3.0),
     "mid_tread_width": 0.70,
     # Exact integer columns on num_cols=16:
-    # 7 box_ring_up + 3 stepped_high_platform + 2 stairs_up + 4 flat (37.5% gait anchor)
-    "box_ring_up_proportion": 0.4375,
+    # 6 box_ring_up + 3 stepped_high_platform + 4 stairs_up + 3 flat (43.75% stair/flat anchor)
+    "box_ring_up_proportion": 0.375,
     "stepped_high_platform_proportion": 0.1875,
-    "stairs_up_proportion": 0.125,
-    "flat_proportion": 0.25,
+    "stairs_up_proportion": 0.25,
+    "flat_proportion": 0.1875,
 }
 
 # Command bounds: steady forward drive on climb walls; omnidirectional on stairs & flat.
@@ -80,7 +83,7 @@ CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.12
 CLIMB_BODY_ROLL_WEIGHT = -2.0
-CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -0.8
+CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -1.5
 CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -8.0
 CLIMB_ANG_VEL_XY_WEIGHT = -0.04
 CLIMB_JOINT_TORQUE_WEIGHT = -4.0e-5
@@ -90,10 +93,10 @@ CLIMB_JOINT_POS_LIMITS_WEIGHT = -2.0
 CLIMB_ACTION_RATE_WEIGHT = -0.012
 CLIMB_ACTION_SMOOTHNESS_WEIGHT = -0.012
 CLIMB_FEET_SLIDE_WEIGHT = -0.08
-CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 25.0
+CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 15.0
 CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 60.0
-CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.5
-CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.15
+CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.25
+CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.35
 CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
 CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 80.0
 CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.4
