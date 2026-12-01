@@ -342,7 +342,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p7_teacher_stairs_anti_strafe_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p8_uniform_symmetric_cmd_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

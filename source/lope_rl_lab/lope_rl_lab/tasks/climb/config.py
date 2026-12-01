@@ -1,10 +1,13 @@
-"""Pure-Python constants for v5.7 Teacher stairs + anti-strafe climbing (10 -> 70 cm) + GB stairs."""
+"""Pure-Python constants for v5.8 uniform symmetric command sampling + Teacher stairs + blind climbing (10 -> 70 cm)."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
 
 CLIMB_EPISODE_LENGTH_S = 20.0
 CLIMB_RESAMPLING_TIME_S = 8.0
+# Fraction of moving commands (|vx| > 0.20 m/s) snapped to pure straight drive (vy=0, yaw=0),
+# keeping E[vy]=0 & E[yaw]=0 strictly symmetric while heavily covering straight-ahead climbs/stairs.
+CLIMB_STRAIGHT_COMMAND_PROB = 0.40
 # Fine-grained 25-row height curriculum: 10 cm -> 70 cm in exact 2.5 cm increments.
 CLIMB_NUM_ROWS = 25
 CLIMB_NUM_COLS = 16

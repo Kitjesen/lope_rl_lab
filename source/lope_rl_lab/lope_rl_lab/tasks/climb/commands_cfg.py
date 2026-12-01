@@ -11,11 +11,38 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_COMMAND_RANGE_CURRICULUM,
     CLIMB_INITIAL_RANGES,
     CLIMB_RESAMPLING_TIME_S,
+    CLIMB_STRAIGHT_COMMAND_PROB,
     CLIMB_TERRAIN_MAX_COMMANDS,
     CLIMB_ZERO_COMMAND_CURRICULUM,
 )
 from lope_rl_lab.tasks.locomotion.commands_cfg import LopeVelCommand, LopeVelCommandCfg
 from lope_rl_lab.tasks.locomotion.mdp.observations import tensor
+
+
+def apply_straight_command_snap(
+    commands: torch.Tensor,
+    straight_prob: float = CLIMB_STRAIGHT_COMMAND_PROB,
+    min_vx_mps: float = 0.20,
+    rand_u: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Zero lateral & yaw axes on a symmetric random subset of moving commands.
+
+    Preserves E[vy] = 0 and E[yaw] = 0 strictly while ensuring pure straight-ahead
+    (and straight-reverse on flat) commands are densely represented alongside
+    diagonal and turning commands. Only snaps commands with ``|vx| > min_vx_mps``
+    so zeroing ``vy`` never collapses a slow diagonal command into near-zero speed.
+    """
+    if straight_prob <= 0.0 or commands.shape[0] == 0:
+        return commands
+    if rand_u is None:
+        rand_u = torch.rand(commands.shape[0], device=commands.device)
+    snap = (commands[:, 0].abs() > min_vx_mps) & (rand_u < straight_prob)
+    if bool(snap.any()):
+        out = commands.clone()
+        out[snap, 1] = 0.0
+        out[snap, 2] = 0.0
+        return out
+    return commands
 
 
 class LopeClimbVelCommand(LopeVelCommand):
@@ -36,6 +63,15 @@ class LopeClimbVelCommand(LopeVelCommand):
     def _resample(self, env_ids: Sequence[int] | slice):
         resolved = self._resolve_env_ids(env_ids)
         super()._resample(env_ids)
+        if len(resolved) > 0:
+            prev_xy = self.velocity_command_b[resolved, :2].clone()
+            snapped = apply_straight_command_snap(
+                self.velocity_command_b[resolved],
+                straight_prob=float(getattr(self.cfg, "straight_command_prob", CLIMB_STRAIGHT_COMMAND_PROB)),
+            )
+            self.velocity_command_b[resolved] = snapped
+            self._requested_velocity_command_b[resolved] = snapped
+            self.commands_xy_accumulation[resolved] += snapped[:, :2] - prev_xy
         if hasattr(self, "desired_yaw") and len(resolved) > 0:
             self.desired_yaw[resolved] = tensor(self.robot.data.heading_w)[resolved]
 
@@ -65,11 +101,18 @@ class LopeClimbVelCommand(LopeVelCommand):
 @configclass
 class LopeClimbVelCommandCfg(LopeVelCommandCfg):
     class_type: type = LopeClimbVelCommand
+    straight_command_prob: float = CLIMB_STRAIGHT_COMMAND_PROB
 
 
 def lope_climb_velocity_command_cfg() -> LopeClimbVelCommandCfg:
-    """Build velocity command config focused on forward wall approach and stable top-deck hold."""
+    """Build velocity command config with uniform symmetric sampling (no dynamic_resample lock)."""
     cfg = LopeClimbVelCommandCfg()
+    # Disable upstream RLGymVelCommand dynamic_resample_commands: on timeout resets
+    # episode_length_buf == max_episode_length yields limit_bound = 250 m/s, causing
+    # _sample_disjoint_intervals to collapse 100% of commands to (+cfg_max_x, +cfg_max_y)
+    # (permanent left-crabbing (+1.00, +0.30), starving straight/right commands & skewing gait).
+    cfg.dynamic_resample_commands = False
+    cfg.straight_command_prob = CLIMB_STRAIGHT_COMMAND_PROB
     cfg.ranges.lin_vel_x = CLIMB_INITIAL_RANGES["lin_vel_x"]
     cfg.ranges.lin_vel_y = CLIMB_INITIAL_RANGES["lin_vel_y"]
     cfg.ranges.ang_vel_yaw = CLIMB_INITIAL_RANGES["ang_vel_yaw"]

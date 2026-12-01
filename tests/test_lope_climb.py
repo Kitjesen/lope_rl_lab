@@ -59,6 +59,7 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_STAIRS_PROGRESS_MAX_M,
     CLIMB_STAIRS_PROGRESS_SCALE,
+    CLIMB_STRAIGHT_COMMAND_PROB,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
@@ -281,6 +282,7 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_DZ_M, 0.08, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_PROGRESS_SCALE, 0.35, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_PROGRESS_MAX_M, 2.0, places=6)
+        self.assertAlmostEqual(CLIMB_STRAIGHT_COMMAND_PROB, 0.40, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_BASE_HEIGHT_SCALE, 0.30, places=6)
         self.assertAlmostEqual(CLIMB_FEET_REGULATION_WEIGHT, -0.25, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_FEET_REGULATION_SCALE, 0.20, places=6)
@@ -333,6 +335,137 @@ class LopeClimbTests(unittest.TestCase):
             + CLIMB_TERRAIN["flat_proportion"]
         )
         self.assertAlmostEqual(prop_sum, 1.0, places=9)
+
+    def test_v5p8_uniform_symmetric_command_sampling_and_straight_snap(self):
+        import inspect
+        import torch
+
+        saved = {
+            name: sys.modules[name]
+            for name in list(sys.modules)
+            if name.startswith(("isaaclab", "go2_rl_lab", "lope_rl_lab.tasks.locomotion.commands_cfg", "lope_rl_lab.tasks.climb.commands_cfg"))
+        }
+
+        class _StubRanges:
+            lin_vel_x = (-0.5, 0.5)
+            lin_vel_y = (-0.5, 0.5)
+            ang_vel_yaw = (-1.0, 1.0)
+
+        class _StubRLGymVelCommandCfg:
+            dynamic_resample_commands: bool = True
+
+            def __init__(self):
+                self.ranges = _StubRanges()
+                self.dynamic_resample_commands = True
+
+        isaaclab = types.ModuleType("isaaclab")
+        isaaclab_managers = types.ModuleType("isaaclab.managers")
+        isaaclab_managers.ManagerTermBase = object
+        isaaclab_managers.SceneEntityCfg = object
+        isaaclab_utils = types.ModuleType("isaaclab.utils")
+        isaaclab_utils.configclass = lambda cls: cls
+        isaaclab.managers = isaaclab_managers
+        isaaclab.utils = isaaclab_utils
+
+        go2 = types.ModuleType("go2_rl_lab")
+        go2_cmd_utils = types.ModuleType("go2_rl_lab.cmd_utils")
+        go2_rl_gym = types.ModuleType("go2_rl_lab.cmd_utils.rl_gym_cmd")
+        go2_rl_gym.RLGymVelCommand = object
+        go2_rl_gym.RLGymVelCommandCfg = _StubRLGymVelCommandCfg
+        go2_tasks = types.ModuleType("go2_rl_lab.tasks")
+        go2_mixed = types.ModuleType("go2_rl_lab.tasks.mixed")
+        go2_mdp = types.ModuleType("go2_rl_lab.tasks.mixed.mdp")
+        go2_obs = types.ModuleType("go2_rl_lab.tasks.mixed.mdp.observations")
+        go2_obs.foot_contact_force_norm = lambda *a, **k: None
+        go2_utils = types.ModuleType("go2_rl_lab.utils")
+        go2_hs = types.ModuleType("go2_rl_lab.utils.height_scan")
+        go2_hs.ray_caster_height_scan = lambda *a, **k: None
+        installed = {
+            "isaaclab": isaaclab,
+            "isaaclab.managers": isaaclab_managers,
+            "isaaclab.utils": isaaclab_utils,
+            "go2_rl_lab": go2,
+            "go2_rl_lab.cmd_utils": go2_cmd_utils,
+            "go2_rl_lab.cmd_utils.rl_gym_cmd": go2_rl_gym,
+            "go2_rl_lab.tasks": go2_tasks,
+            "go2_rl_lab.tasks.mixed": go2_mixed,
+            "go2_rl_lab.tasks.mixed.mdp": go2_mdp,
+            "go2_rl_lab.tasks.mixed.mdp.observations": go2_obs,
+            "go2_rl_lab.utils": go2_utils,
+            "go2_rl_lab.utils.height_scan": go2_hs,
+        }
+        sys.modules.update(installed)
+        for mod in (
+            "lope_rl_lab.tasks.locomotion.commands_cfg",
+            "lope_rl_lab.tasks.locomotion.mdp.observations",
+            "lope_rl_lab.tasks.climb.commands_cfg",
+        ):
+            sys.modules.pop(mod, None)
+        try:
+            from lope_rl_lab.tasks.climb.commands_cfg import (
+                LopeClimbVelCommand,
+                apply_straight_command_snap,
+                lope_climb_velocity_command_cfg,
+            )
+
+            cfg = lope_climb_velocity_command_cfg()
+            self.assertFalse(cfg.dynamic_resample_commands)
+            self.assertAlmostEqual(cfg.straight_command_prob, 0.40, places=6)
+            resample_src = inspect.getsource(LopeClimbVelCommand._resample)
+            self.assertIn("_requested_velocity_command_b[resolved] = snapped", resample_src)
+
+            # Deterministic edge cases:
+            # 0: forward moving + rand_u < 0.40 -> snapped to (0.80, 0.0, 0.0)
+            # 1: forward moving + rand_u >= 0.40 -> unchanged (0.80, -0.30, 0.40)
+            # 2: backward moving + rand_u < 0.40 -> snapped to (-0.45, 0.0, 0.0)
+            # 3: slow vx <= 0.20 + rand_u < 0.40 -> NOT snapped (preserves pure sideways / zero-cmd)
+            cmds = torch.tensor(
+                [
+                    [0.80, 0.25, -0.50],
+                    [0.80, -0.30, 0.40],
+                    [-0.45, 0.20, 0.30],
+                    [0.10, 0.28, -0.20],
+                ],
+                dtype=torch.float32,
+            )
+            rand_u = torch.tensor([0.10, 0.80, 0.20, 0.05], dtype=torch.float32)
+            out = apply_straight_command_snap(cmds, straight_prob=0.40, min_vx_mps=0.20, rand_u=rand_u)
+            expected = torch.tensor(
+                [
+                    [0.80, 0.0, 0.0],
+                    [0.80, -0.30, 0.40],
+                    [-0.45, 0.0, 0.0],
+                    [0.10, 0.28, -0.20],
+                ],
+                dtype=torch.float32,
+            )
+            torch.testing.assert_close(out, expected, atol=1e-6, rtol=0.0)
+
+            # Monte Carlo symmetry check across 20k uniform moving samples
+            torch.manual_seed(0)
+            n = 20000
+            mc = torch.empty((n, 3), dtype=torch.float32)
+            mc[:, 0] = 0.25 + 0.75 * torch.rand(n)
+            mc[:, 1] = -0.30 + 0.60 * torch.rand(n)
+            mc[:, 2] = -0.60 + 1.20 * torch.rand(n)
+            snapped = apply_straight_command_snap(mc, straight_prob=0.40)
+            straight_frac = float(((snapped[:, 1] == 0.0) & (snapped[:, 2] == 0.0)).float().mean())
+            pos_y_frac = float((snapped[:, 1] > 0.0).float().mean())
+            neg_y_frac = float((snapped[:, 1] < 0.0).float().mean())
+            self.assertAlmostEqual(straight_frac, 0.40, delta=0.02)
+            self.assertAlmostEqual(pos_y_frac, neg_y_frac, delta=0.02)
+            self.assertLess(abs(float(snapped[:, 1].mean())), 0.01)
+            self.assertLess(abs(float(snapped[:, 2].mean())), 0.02)
+        finally:
+            for name in installed:
+                sys.modules.pop(name, None)
+            for mod in (
+                "lope_rl_lab.tasks.locomotion.commands_cfg",
+                "lope_rl_lab.tasks.locomotion.mdp.observations",
+                "lope_rl_lab.tasks.climb.commands_cfg",
+            ):
+                sys.modules.pop(mod, None)
+            sys.modules.update(saved)
 
     def test_exact_watertight_climb_meshes_10_to_70cm_2p5cm_steps(self):
         build_ring, build_stepped, level_h, diff_to_row = _load_climb_terrain_helpers()
