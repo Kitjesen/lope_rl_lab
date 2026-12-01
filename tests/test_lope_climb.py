@@ -44,6 +44,8 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_STAIRS_FEET_REGULATION_SCALE,
+    CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
@@ -213,21 +215,21 @@ def _load_compute_climb_level_updates():
 
 
 class LopeClimbTests(unittest.TestCase):
-    def test_v5p3_posture_locked_vel_gated_config(self):
+    def test_v5p4_4wall_pit_posture_locked_and_stair_compatible_config(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
         self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
         self.assertEqual(CLIMB_TERRAIN["size"], (11.0, 11.0))
         self.assertEqual(CLIMB_TERRAIN["num_rows"], 25)
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
-        self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.2, 3.0))
+        self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.2, 4.4))
         self.assertEqual(CLIMB_TERRAIN["stairs_up_proportion"], 0.25)
         # Keep visual Teacher (50%) + blind Student (50%) with centered height scanner
         self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.5)
         self.assertEqual(CLIMB_ENTROPY_COEF, 0.004)
         self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.0)
         self.assertEqual(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
-        # Guided climbing + v5.2 velocity-gated summit + v5.3 non-climb quadratic posture lock
+        # Guided climbing + v5.2 velocity-gated summit + v5.3/v5.4 posture lock & stair pitch freedom
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_REF_M, 0.50, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_HEIGHT_VEL_FLOOR, 0.20, places=6)
@@ -241,12 +243,15 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SPAN_M, 0.08, places=6)
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_DZ_M, 0.08, places=6)
         self.assertAlmostEqual(CLIMB_FEET_REGULATION_WEIGHT, -0.25, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_FEET_REGULATION_SCALE, 0.20, places=6)
         self.assertAlmostEqual(CLIMB_FEET_SLIDE_WEIGHT, -0.15, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -2.5, places=6)
+        self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT, -10.0, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT, -2.5, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD, 0.35, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD, 0.65, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT, -1.5, places=6)
-        self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT, -0.12, places=6)
+        self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT, -0.25, places=6)
         # Excessive overshoot / waving hacks & deadlocking stumble/symmetry terms stay removed
         for removed in (
             "CLIMB_RATCHET_PROGRESS_WEIGHT",
@@ -291,21 +296,22 @@ class LopeClimbTests(unittest.TestCase):
         self.assertEqual(diff_to_row(1.0), 24)
 
         for h in (0.15, 0.45, 0.70):
-            mesh, origin = build_ring(size=CLIMB_TERRAIN["size"], platform_width=2.6, wall_height=h)
-            self.assertTrue(np.isfinite(mesh.vertices).all())
-            self.assertAlmostEqual(origin[2], 0.0, places=9)
-            z_vals = np.unique(np.round(mesh.vertices[:, 2], 6))
-            self.assertAlmostEqual(float(z_vals[-1]), h, places=6)
-            self.assertIn(0.0, z_vals.tolist())
+            for pw in (2.2, 4.4):
+                mesh, origin = build_ring(size=CLIMB_TERRAIN["size"], platform_width=pw, wall_height=h)
+                self.assertTrue(np.isfinite(mesh.vertices).all())
+                self.assertAlmostEqual(origin[2], 0.0, places=9)
+                z_vals = np.unique(np.round(mesh.vertices[:, 2], 6))
+                self.assertAlmostEqual(float(z_vals[-1]), h, places=6)
+                self.assertIn(0.0, z_vals.tolist())
 
-            smesh, sorigin = build_stepped(
-                size=CLIMB_TERRAIN["size"], platform_width=2.6, total_height=h, mid_tread_width=0.70
-            )
-            self.assertTrue(np.isfinite(smesh.vertices).all())
-            self.assertAlmostEqual(sorigin[2], 0.0, places=9)
-            sz_vals = np.unique(np.round(smesh.vertices[:, 2], 6))
-            self.assertAlmostEqual(float(sz_vals[-1]), h, places=6)
-            self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
+                smesh, sorigin = build_stepped(
+                    size=CLIMB_TERRAIN["size"], platform_width=pw, total_height=h, mid_tread_width=0.70
+                )
+                self.assertTrue(np.isfinite(smesh.vertices).all())
+                self.assertAlmostEqual(sorigin[2], 0.0, places=9)
+                sz_vals = np.unique(np.round(smesh.vertices[:, 2], 6))
+                self.assertAlmostEqual(float(sz_vals[-1]), h, places=6)
+                self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
 
     def test_climb_elevation_curriculum_and_v5p3_reward_helpers(self):
         import math
@@ -344,6 +350,12 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(float(ex[2]), 0.04, places=5)
         pure = deadband_l2(jdev, deadband_rad=0.0)
         self.assertAlmostEqual(float(pure[2]), 0.81, places=5)
+        # Per-env tensor deadband: 0.35 on flat/approach vs 0.65 on stairs_up
+        per_env_db = torch.tensor([0.35, 0.65, 0.65], dtype=torch.float32)
+        ex_vec = deadband_l2(jdev, deadband_rad=per_env_db)
+        self.assertAlmostEqual(float(ex_vec[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(ex_vec[1]), (0.95 - 0.65) ** 2, places=5)  # 0.09 vs 0.36 on stairs
+        self.assertAlmostEqual(float(ex_vec[2]), 0.0, places=6)  # 0.45 rad step fits inside 0.65 stair deadband
         # With demote_ratio=0.25 on H=0.70 (threshold=0.175):
         # 0: 0.62 >= 0.595 -> UP; 1: 0.25 (36% H) -> STAY; 2: 0.14 (20% H) -> DOWN; 3: flip -> DOWN
         max_z = np.array([0.62, 0.25, 0.14, 0.65, 0.05, 0.02])

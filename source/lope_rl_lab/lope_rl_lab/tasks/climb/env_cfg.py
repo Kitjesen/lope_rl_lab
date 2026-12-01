@@ -53,6 +53,8 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_STAIRS_FEET_REGULATION_SCALE,
+    CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
@@ -192,6 +194,7 @@ class ClimbRewardsCfg:
             "sensor_cfg": HEIGHT_SENSOR,
             "x_range": HEIGHT_SCAN_X,
             "y_range": HEIGHT_SCAN_Y,
+            "stair_scale": CLIMB_STAIRS_FEET_REGULATION_SCALE,
         },
     )
     feet_slide = RewardTermCfg(
@@ -230,6 +233,7 @@ class ClimbRewardsCfg:
         params={
             "asset_cfg": THIGH_CALF,
             "deadband_rad": CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD,
+            "stair_deadband_rad": CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
         },
     )
     flat_or_summit_joint_pos_l2 = RewardTermCfg(
@@ -294,7 +298,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p3_clean_posture_lock_stairs_heading_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p4_4wall_pit_stair_free_pitch_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

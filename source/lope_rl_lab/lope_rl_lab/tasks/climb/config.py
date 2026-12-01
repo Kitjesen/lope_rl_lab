@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.3 posture-locked + velocity-gated high-platform climbing (10 -> 70 cm)."""
+"""Pure-Python constants for v5.4 4-wall-pit posture-locked + stair-compatible climbing (10 -> 70 cm)."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -33,9 +33,10 @@ CLIMB_TERRAIN = {
     "num_cols": CLIMB_NUM_COLS,
     "max_init_terrain_level": 3,  # Init across L0..L3 (10.0, 12.5, 15.0, 17.5 cm)
     "height_range": CLIMB_HEIGHT_RANGE_M,
-    # Tighter spawn pit (2.2-3.0 m) brings the robot to the vertical wall within 1.1-1.5 m
-    # and eliminates giant pit laps.
-    "platform_width_range": (2.2, 3.0),
+    # Randomized 4-sided walled pit (2.2-4.4 m) inside 11 m x 11 m tiles:
+    # covers both tight 4-wall corners and wide single-wall views in Teacher's 1.6m x 1.0m scan
+    # while leaving 3.3-4.4 m summit landing decks on all 4 sides.
+    "platform_width_range": (2.2, 4.4),
     "mid_tread_width": 0.70,
     # Exact integer columns on num_cols=16:
     # 6 box_ring_up + 3 stepped_high_platform + 4 stairs_up + 3 flat (43.75% stair/flat anchor)
@@ -95,14 +96,18 @@ CLIMB_ACTIVE_ZONE_SPAN_M = 0.08
 CLIMB_ACTIVE_ZONE_DZ_M = 0.08
 CLIMB_BODY_ROLL_WEIGHT = -2.0
 CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -2.5
-CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -8.0
+CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -10.0
 CLIMB_FEET_REGULATION_WEIGHT = -0.25
-# Quadratic non-climb posture locks (active on flat, approach floor, stairs, and summit; off in active wall zone):
+# On stairs_up, scale feet_regulation down to locomotion's exact -0.05 and widen joint excess deadband
+# to 0.65 rad (while keeping orientation_l2 off on stairs so 25-30 deg stair pitch is unimpeded).
+CLIMB_STAIRS_FEET_REGULATION_SCALE = 0.20
+# Quadratic non-climb posture locks (active on flat, approach floor, and summit; off in active wall zone):
 # eliminates crab-splayed hips and stretched-forward "wall-probing" scorpion legs without restricting 70 cm wall reach.
 CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT = -2.5
 CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD = 0.35
+CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD = 0.65
 CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT = -1.5
-CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT = -0.12
+CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT = -0.25
 CLIMB_ANG_VEL_XY_WEIGHT = -0.04
 CLIMB_JOINT_TORQUE_WEIGHT = -4.0e-5
 CLIMB_JOINT_ACC_WEIGHT = -2.0e-7

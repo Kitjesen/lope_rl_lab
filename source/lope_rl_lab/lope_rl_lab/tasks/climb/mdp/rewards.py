@@ -16,6 +16,7 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_ON_SUMMIT_HEIGHT_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
+    CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_SUMMIT_CLEARANCE_M,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
@@ -25,12 +26,13 @@ from lope_rl_lab.tasks.locomotion.config import TRACK_LIN_STD
 from lope_rl_lab.tasks.locomotion.mdp.observations import tensor
 
 _CLIMB_SUB_TERRAINS = ("box_ring_up", "stepped_high_platform")
+_STAIRS_SUB_TERRAINS = ("stairs_up",)
 _HEADING_LOCKED_SUB_TERRAINS = ("box_ring_up", "stepped_high_platform", "stairs_up")
 _HEIGHT_SENSOR_CFG = SceneEntityCfg("height_scanner")
 
 
 def _build_climb_tile_lookup(env):
-    """Cache per-row target heights and per-column climb / heading-locked masks on ``env``."""
+    """Cache per-row target heights and per-column climb / stairs / heading-locked masks on ``env``."""
     cache = getattr(env, "_lope_climb_lookup", None)
     if cache is not None:
         return cache
@@ -51,22 +53,24 @@ def _build_climb_tile_lookup(env):
     props = props / torch.clamp(props.sum(), min=1.0e-9)
     cum = torch.cumsum(props, dim=0)
     col_is_climb = torch.zeros(num_cols, dtype=torch.bool, device=env.device)
+    col_is_stairs = torch.zeros(num_cols, dtype=torch.bool, device=env.device)
     col_is_heading_locked = torch.zeros(num_cols, dtype=torch.bool, device=env.device)
     for col in range(num_cols):
         edge = (col + 0.5) / float(num_cols)
         sub_idx = int(torch.searchsorted(cum, torch.tensor(edge, dtype=torch.float64)).item())
         sub_idx = min(sub_idx, len(names) - 1)
         col_is_climb[col] = names[sub_idx] in _CLIMB_SUB_TERRAINS
+        col_is_stairs[col] = names[sub_idx] in _STAIRS_SUB_TERRAINS
         col_is_heading_locked[col] = names[sub_idx] in _HEADING_LOCKED_SUB_TERRAINS
 
-    cache = (row_heights, col_is_climb, col_is_heading_locked)
+    cache = (row_heights, col_is_climb, col_is_stairs, col_is_heading_locked)
     env._lope_climb_lookup = cache
     return cache
 
 
 def env_target_climb_height(env) -> torch.Tensor:
     """Return per-env target wall height ``H`` in meters (``0.0`` on flat/stairs tiles)."""
-    row_heights, col_is_climb, _ = _build_climb_tile_lookup(env)
+    row_heights, col_is_climb, _, _ = _build_climb_tile_lookup(env)
     terrain = env.scene.terrain
     levels = terrain.terrain_levels.long().clamp(0, len(row_heights) - 1)
     types = terrain.terrain_types.long().clamp(0, len(col_is_climb) - 1)
@@ -74,9 +78,17 @@ def env_target_climb_height(env) -> torch.Tensor:
     return torch.where(col_is_climb[types], heights, torch.zeros_like(heights))
 
 
+def env_is_stairs(env) -> torch.Tensor:
+    """Return True on ``stairs_up`` tiles so natural stair pitch & riser clearance are not suppressed."""
+    _, _, col_is_stairs, _ = _build_climb_tile_lookup(env)
+    terrain = env.scene.terrain
+    types = terrain.terrain_types.long().clamp(0, len(col_is_stairs) - 1)
+    return col_is_stairs[types]
+
+
 def env_is_heading_locked(env) -> torch.Tensor:
     """Return True on high-platform AND stairs tiles so uncommanded sideways/180-deg dodging is blocked."""
-    _, _, col_is_heading_locked = _build_climb_tile_lookup(env)
+    _, _, _, col_is_heading_locked = _build_climb_tile_lookup(env)
     terrain = env.scene.terrain
     types = terrain.terrain_types.long().clamp(0, len(col_is_heading_locked) - 1)
     return col_is_heading_locked[types]
@@ -324,12 +336,12 @@ def body_roll_l2(env, asset_cfg) -> torch.Tensor:
 
 
 def flat_or_summit_orientation_l2(env, asset_cfg) -> torch.Tensor:
-    """Keep torso level on flat, stairs, flat approach floor, and summit; relax only when climbing wall."""
+    """Keep torso level on flat, flat approach floor, and summit; exempt active wall climbing and stairs pitch."""
     robot = env.scene[asset_cfg.name]
     g_b = tensor(robot.data.projected_gravity_b)
     tilt = torch.sum(torch.square(g_b[:, :2]), dim=1)
-    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    return torch.where(in_climb_zone, torch.zeros_like(tilt), tilt)
+    exempt = _active_climb_zone_mask(env, asset_cfg=asset_cfg) | env_is_stairs(env)
+    return torch.where(exempt, torch.zeros_like(tilt), tilt)
 
 
 def flat_or_summit_base_height_l2(
@@ -360,8 +372,9 @@ def flat_or_summit_feet_regulation(
     sensor_cfg,
     x_range,
     y_range,
+    stair_scale: float = CLIMB_STAIRS_FEET_REGULATION_SCALE,
 ) -> torch.Tensor:
-    """Enforce symmetric foot clearance on flat, stairs, flat approach floor, and summit (prevents limping)."""
+    """Enforce symmetric foot clearance on flat/approach/summit, scaled to locomotion level on stairs."""
     penalty = go2_rewards.feet_regulation(
         env,
         base_height_target=base_height_target,
@@ -371,23 +384,40 @@ def flat_or_summit_feet_regulation(
         y_range=y_range,
     )
     in_climb_zone = _active_climb_zone_mask(env, sensor_cfg=sensor_cfg)
-    return torch.where(in_climb_zone, torch.zeros_like(penalty), penalty)
+    on_stairs = env_is_stairs(env)
+    scaled = torch.where(on_stairs, penalty * float(stair_scale), penalty)
+    return torch.where(in_climb_zone, torch.zeros_like(scaled), scaled)
 
 
 def compute_deadband_joint_deviation_l2(joint_dev, deadband_rad: float = 0.0):
     """Pure tensor helper: sum of squared joint deviation beyond a symmetric trotting deadband."""
-    if float(deadband_rad) > 0.0:
+    if isinstance(deadband_rad, torch.Tensor):
+        excess = torch.clamp(torch.abs(joint_dev) - deadband_rad.unsqueeze(-1), min=0.0)
+    elif float(deadband_rad) > 0.0:
         excess = torch.clamp(torch.abs(joint_dev) - float(deadband_rad), min=0.0)
     else:
         excess = joint_dev
     return torch.sum(torch.square(excess), dim=1)
 
 
-def flat_or_summit_joint_deviation_l2(env, asset_cfg, deadband_rad: float = 0.0) -> torch.Tensor:
-    """Lock clean dog leg posture on flat/approach/stairs/summit while staying 0 in active wall-climb zone."""
+def flat_or_summit_joint_deviation_l2(
+    env,
+    asset_cfg,
+    deadband_rad: float = 0.0,
+    stair_deadband_rad: float | None = None,
+) -> torch.Tensor:
+    """Lock clean dog leg posture on flat/approach/summit (optional wider deadband on stairs), 0 in wall zone."""
     robot = env.scene[asset_cfg.name]
     joint_dev = (tensor(robot.data.joint_pos) - tensor(robot.data.default_joint_pos))[:, asset_cfg.joint_ids]
-    penalty = compute_deadband_joint_deviation_l2(joint_dev, deadband_rad=deadband_rad)
+    if stair_deadband_rad is not None:
+        db = torch.where(
+            env_is_stairs(env),
+            torch.full((env.num_envs,), float(stair_deadband_rad), dtype=joint_dev.dtype, device=joint_dev.device),
+            torch.full((env.num_envs,), float(deadband_rad), dtype=joint_dev.dtype, device=joint_dev.device),
+        )
+        penalty = compute_deadband_joint_deviation_l2(joint_dev, deadband_rad=db)
+    else:
+        penalty = compute_deadband_joint_deviation_l2(joint_dev, deadband_rad=deadband_rad)
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
     return torch.where(in_climb_zone, torch.zeros_like(penalty), penalty)
 
@@ -404,6 +434,7 @@ __all__ = [
     "compute_on_summit_clean",
     "compute_summit_success_pulse",
     "env_is_heading_locked",
+    "env_is_stairs",
     "env_target_climb_height",
     "flat_or_summit_base_height_l2",
     "flat_or_summit_feet_regulation",
