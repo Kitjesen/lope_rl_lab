@@ -4,6 +4,8 @@ from isaaclab.utils import configclass
 from lope_rl_lab.tasks.climb.config import (
     CLIMB_ENTROPY_COEF,
     CLIMB_EXPERIMENT_NAME,
+    CLIMB_STUDENT_LATENT_LOSS_COEF,
+    CLIMB_STUDENT_PPO_GRAD,
     CLIMB_TEACHER_ENV_RATIO,
 )
 from lope_rl_lab.tasks.locomotion.agents.rsl_rl_moe_cts_cfg import LopeLocomotionMoeCtsRunnerCfg
@@ -20,4 +22,6 @@ class LopeClimbMoeCtsRunnerCfg(LopeLocomotionMoeCtsRunnerCfg):
         if callable(parent):
             parent()
         self.algorithm.teacher_env_ratio = CLIMB_TEACHER_ENV_RATIO
+        self.algorithm.student_ppo_grad = CLIMB_STUDENT_PPO_GRAD
+        self.algorithm.student_latent_loss_coef = CLIMB_STUDENT_LATENT_LOSS_COEF
         self.algorithm.entropy_coef = CLIMB_ENTROPY_COEF

@@ -40,6 +40,8 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
+    CLIMB_FRONT_SYNC_DEADBAND_RAD,
+    CLIMB_FRONT_SYNC_WEIGHT,
     CLIMB_HEIGHT_PROGRESS_WEIGHT,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
     CLIMB_HIP_POS_WEIGHT,
@@ -48,6 +50,8 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_JOINT_POS_WEIGHT,
     CLIMB_JOINT_POWER_WEIGHT,
     CLIMB_JOINT_TORQUE_WEIGHT,
+    CLIMB_JOINT_VEL_DEADBAND_RAD_S,
+    CLIMB_JOINT_VEL_EXCESS_WEIGHT,
     CLIMB_LATERAL_DODGE_DEADBAND_MPS,
     CLIMB_LATERAL_DODGE_WEIGHT,
     CLIMB_LEG_ASCENT_CONTACT_SCALE,
@@ -56,16 +60,21 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
+    CLIMB_NON_CLIMB_LIN_VEL_Z_WEIGHT,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
     CLIMB_REBOUND_DEADBAND_MPS,
     CLIMB_REBOUND_WEIGHT,
     CLIMB_STAIRS_BASE_HEIGHT_SCALE,
+    CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS,
+    CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
     CLIMB_TRACK_YAW_WEIGHT,
+    CLIMB_WALL_BASE_REBOUND_MAX_DZ_M,
+    CLIMB_WALL_BASE_REBOUND_SCALE,
     CLIMB_WALL_STALL_MIN_DZ_M,
     CLIMB_WALL_STALL_MIN_VX_MPS,
     CLIMB_WALL_STALL_WEIGHT,
@@ -74,11 +83,14 @@ from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
 from lope_rl_lab.tasks.climb.mdp.rewards import (
     body_roll_l2,
     climb_aware_undesired_contacts,
+    climb_front_leg_sync_l2,
     climb_height_progress,
+    climb_joint_vel_excess_l2,
     climb_lateral_dodge_penalty,
     climb_rebound_penalty,
     climb_summit_success,
     climb_wall_stall_penalty,
+    flat_or_stairs_down_lin_vel_z_l2,
     flat_or_summit_base_height_l2,
     flat_or_summit_feet_regulation,
     flat_or_summit_joint_deviation_l2,
@@ -107,6 +119,11 @@ ROBOT = SceneEntityCfg("robot")
 LEGS = SceneEntityCfg("robot", joint_names=list(JOINT_NAMES), preserve_order=True)
 HIPS = SceneEntityCfg("robot", joint_names=[".*_hip_joint"])
 THIGH_CALF = SceneEntityCfg("robot", joint_names=[".*_(thigh|calf)_joint"])
+FRONT_THIGH_CALF = SceneEntityCfg(
+    "robot",
+    joint_names=["fr_thigh_joint", "fl_thigh_joint", "fr_calf_joint", "fl_calf_joint"],
+    preserve_order=True,
+)
 FEET = SceneEntityCfg("robot", body_names=list(FOOT_BODIES), preserve_order=True)
 FOOT_CONTACTS = SceneEntityCfg("contact_forces", body_names=list(FOOT_BODIES), preserve_order=True)
 LEG_CONTACTS = SceneEntityCfg("contact_forces", body_names=[".*_(thigh|calf)_Link"])
@@ -245,6 +262,33 @@ class ClimbRewardsCfg:
             "command_name": "base_velocity",
             "asset_cfg": ROBOT,
             "deadband_mps": CLIMB_REBOUND_DEADBAND_MPS,
+            "wall_base_scale": CLIMB_WALL_BASE_REBOUND_SCALE,
+            "wall_base_max_dz_m": CLIMB_WALL_BASE_REBOUND_MAX_DZ_M,
+        },
+    )
+    climb_front_leg_sync_l2 = RewardTermCfg(
+        func=climb_front_leg_sync_l2,
+        weight=CLIMB_FRONT_SYNC_WEIGHT,
+        params={
+            "asset_cfg": FRONT_THIGH_CALF,
+            "deadband_rad": CLIMB_FRONT_SYNC_DEADBAND_RAD,
+        },
+    )
+    climb_joint_vel_excess_l2 = RewardTermCfg(
+        func=climb_joint_vel_excess_l2,
+        weight=CLIMB_JOINT_VEL_EXCESS_WEIGHT,
+        params={
+            "asset_cfg": LEGS,
+            "deadband_rad_s": CLIMB_JOINT_VEL_DEADBAND_RAD_S,
+        },
+    )
+    flat_or_stairs_down_lin_vel_z_l2 = RewardTermCfg(
+        func=flat_or_stairs_down_lin_vel_z_l2,
+        weight=CLIMB_NON_CLIMB_LIN_VEL_Z_WEIGHT,
+        params={
+            "asset_cfg": ROBOT,
+            "up_deadband_mps": CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS,
+            "down_deadband_mps": CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS,
         },
     )
     climb_lateral_dodge_penalty = RewardTermCfg(
@@ -342,7 +386,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p8_uniform_symmetric_cmd_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p9_routeA_tactile_climb_stairs_down_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

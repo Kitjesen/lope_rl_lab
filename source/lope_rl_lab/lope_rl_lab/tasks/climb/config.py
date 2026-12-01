@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.8 uniform symmetric command sampling + Teacher stairs + blind climbing (10 -> 70 cm)."""
+"""Pure-Python constants for v5.9 Route A: hybrid Student PPO + anti-bounce/anti-flail + bidirectional stairs_up/stairs_down."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -12,10 +12,12 @@ CLIMB_STRAIGHT_COMMAND_PROB = 0.40
 CLIMB_NUM_ROWS = 25
 CLIMB_NUM_COLS = 16
 CLIMB_HEIGHT_RANGE_M = (0.10, 0.70)
-# Keep concurrent visual Teacher (50%) + blind Student (50%) under MoE-CTS so Teacher
-# retains full height-scan perception (distinguishing stairs vs vertical walls) while v5.2's
-# anti-dodge + velocity-gated summit rewards keep both Teacher and blind Student moving cleanly.
+# Route A concurrent training: keep 50% visual Teacher + 50% blind Student while enabling direct
+# PPO gradients on student_moe_encoder anchored by 0.25x latent distillation so blind Student can
+# learn zero-bounce in-place tactile wall ascent instead of recoiling to mimic Teacher's visual vault.
 CLIMB_TEACHER_ENV_RATIO = 0.5
+CLIMB_STUDENT_PPO_GRAD = True
+CLIMB_STUDENT_LATENT_LOSS_COEF = 0.25
 # Tempered entropy under two-segment MoE-CTS (surrogate weight 2.0): keeps std ~0.30-0.42
 # with zero exploration blowup.
 CLIMB_ENTROPY_COEF = 0.004
@@ -42,17 +44,20 @@ CLIMB_TERRAIN = {
     "platform_width_range": (2.6, 4.4),
     "mid_tread_width": 0.70,
     # Exact integer columns on num_cols=16:
-    # 6 box_ring_up + 3 stepped_high_platform + 4 stairs_up + 3 flat (43.75% stair/flat anchor)
-    "box_ring_up_proportion": 0.375,
+    # 5 box_ring_up (31.25%) + 3 stepped_high_platform (18.75%) = 50.0% high platforms
+    # 3 stairs_up (18.75%) + 2 stairs_down (12.50%) = 31.25% GB stairs up/down
+    # 3 flat (18.75%) = bidirectional flat anchor
+    "box_ring_up_proportion": 0.3125,
     "stepped_high_platform_proportion": 0.1875,
-    "stairs_up_proportion": 0.25,
+    "stairs_up_proportion": 0.1875,
+    "stairs_down_proportion": 0.125,
     "flat_proportion": 0.1875,
 }
 
-# Command bounds: expose bidirectional reversal on flat from iter 0 (eliminating Student reverse-lock)
-# while clamping climb walls and stairs to [0.0, 1.0] (strictly forward drive + exact 0.0 zero-cmd stop).
+# Command bounds: expose full bidirectional [-0.8, 1.0] on flat, stairs_up, and stairs_down from iter 0
+# (eliminating stair reverse freeze and flat reverse-lock), while clamping vertical walls to [0.0, 1.0].
 CLIMB_INITIAL_RANGES = {
-    "lin_vel_x": (-0.5, 1.0),
+    "lin_vel_x": (-0.8, 1.0),
     "lin_vel_y": (-0.30, 0.30),
     "ang_vel_yaw": (-0.6, 0.6),
 }
@@ -63,7 +68,8 @@ CLIMB_COMMAND_RANGE_CURRICULUM = (
 CLIMB_TERRAIN_MAX_COMMANDS = {
     "box_ring_up": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
     "stepped_high_platform": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
-    "stairs_up": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.6, 0.6)},
+    "stairs_up": {"lin_vel_x": (-0.8, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.6, 0.6)},
+    "stairs_down": {"lin_vel_x": (-0.8, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.6, 0.6)},
     "flat": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.5, 1.5)},
 }
 CLIMB_ZERO_COMMAND_CURRICULUM = {
@@ -146,11 +152,27 @@ CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.45
 CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
 CLIMB_REBOUND_DEADBAND_MPS = 0.05
 CLIMB_REBOUND_WEIGHT = -1.8
+# Boost anti-rebound to 4.5x (-8.1 effective) right at the wall base before lifting (dz < 0.15 m)
+# so blind Student absorbs impact in place instead of bouncing back -0.5..-0.7 m/s to run up.
+CLIMB_WALL_BASE_REBOUND_SCALE = 4.5
+CLIMB_WALL_BASE_REBOUND_MAX_DZ_M = 0.15
 CLIMB_LATERAL_DODGE_DEADBAND_MPS = 0.15
 CLIMB_LATERAL_DODGE_WEIGHT = -1.2
 CLIMB_WALL_STALL_MIN_DZ_M = 0.10
 CLIMB_WALL_STALL_MIN_VX_MPS = 0.25
 CLIMB_WALL_STALL_WEIGHT = -0.5
+# Active-wall-only anti-flail constraints (strictly 0.0 on flat/summit/stairs so diagonal trot is untouched):
+# - Front-leg bilateral sync curbs single-arm windmill flailing while allowing 0.25 rad angled-wall offset.
+# - Joint-velocity deadband curbs frantic 12-20 rad/s air-whipping while leaving smooth <= 6 rad/s lift free.
+CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.25
+CLIMB_FRONT_SYNC_WEIGHT = -1.2
+CLIMB_JOINT_VEL_DEADBAND_RAD_S = 6.0
+CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.025
+# Vertical bounce guard on flat, summit, and stairs_down (strictly 0.0 in wall zone & stairs_up):
+# eliminates rabbit-hopping down 20 cm stairs while allowing smooth continuous descent vz in [-0.75, +0.10].
+CLIMB_NON_CLIMB_LIN_VEL_Z_WEIGHT = -1.0
+CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS = 0.10
+CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS = 0.75
 CLIMB_HIP_POS_WEIGHT = -0.10
 CLIMB_JOINT_POS_WEIGHT = -0.015
 

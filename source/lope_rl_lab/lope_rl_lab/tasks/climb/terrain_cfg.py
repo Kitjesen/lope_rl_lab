@@ -212,14 +212,16 @@ class LopeClimbTerrainGenerator(LopeMixedMeshTerrainGenerator):
 
 
 def climb_terrain_cfg() -> TerrainGeneratorCfg:
-    """Build the 25-row (10 cm -> 70 cm, 2.5 cm/step) watertight high-platform + stairs + flat generator."""
+    """Build the 25-row (10 cm -> 70 cm, 2.5 cm/step) watertight high-platform + stairs up/down + flat generator."""
     stairs_up = copy.deepcopy(MIXED_MESH_TERRAIN_CFG.sub_terrains["stairs_up"])
-    stairs_up.proportion = CLIMB_TERRAIN["stairs_up_proportion"]
-    stairs_up.step_height_range = LOCO_TERRAIN["stair_step_height_range"]
-    stairs_up.step_width = LOCO_TERRAIN["stair_step_width"]
-    stairs_up.step_width_range = LOCO_TERRAIN["stair_step_width_range"]
-    if hasattr(stairs_up, "convert_to_heightfield"):
-        stairs_up.convert_to_heightfield = False
+    stairs_down = copy.deepcopy(MIXED_MESH_TERRAIN_CFG.sub_terrains["stairs_down"])
+    for st, prop_key in ((stairs_up, "stairs_up_proportion"), (stairs_down, "stairs_down_proportion")):
+        st.proportion = CLIMB_TERRAIN[prop_key]
+        st.step_height_range = LOCO_TERRAIN["stair_step_height_range"]
+        st.step_width = LOCO_TERRAIN["stair_step_width"]
+        st.step_width_range = LOCO_TERRAIN["stair_step_width_range"]
+        if hasattr(st, "convert_to_heightfield"):
+            st.convert_to_heightfield = False
 
     return TerrainGeneratorCfg(
         class_type=LopeClimbTerrainGenerator,
@@ -247,6 +249,7 @@ def climb_terrain_cfg() -> TerrainGeneratorCfg:
                 num_rows=CLIMB_TERRAIN["num_rows"],
             ),
             "stairs_up": stairs_up,
+            "stairs_down": stairs_down,
             "flat": terrain_gen.MeshPlaneTerrainCfg(
                 proportion=CLIMB_TERRAIN["flat_proportion"],
             ),

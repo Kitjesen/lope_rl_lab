@@ -46,6 +46,8 @@ class MoECTS(BaseAlgorithm):
         schedule: str = "adaptive",
         desired_kl: float = 0.01,
         teacher_env_ratio: float = 0.75,
+        student_ppo_grad: bool = False,
+        student_latent_loss_coef: float = 1.0,
         normalize_advantage_per_mini_batch: bool = False,
         device: str = "cpu",
         symmetry: Any | None = None,
@@ -104,6 +106,9 @@ class MoECTS(BaseAlgorithm):
             weight_decay=weight_decay,
         )
 
+        self.student_ppo_grad = bool(student_ppo_grad) and (not self.pure_blind_ppo)
+        self.student_latent_loss_coef = float(student_latent_loss_coef)
+        self.student_encoder_learning_rate = float(student_encoder_learning_rate)
         self.clip_param = clip_param
         self.num_learning_epochs = num_learning_epochs
         self.num_mini_batches = num_mini_batches
@@ -248,7 +253,7 @@ class MoECTS(BaseAlgorithm):
         if num_updates == 0:
             raise RuntimeError("MoE-CTS received no PPO mini-batches.")
 
-        if not self.pure_blind_ppo:
+        if (not self.pure_blind_ppo) and (not self.student_ppo_grad):
             # The distributed gradient reducer walks every policy parameter. Clear the
             # PPO gradients so the student-only pass cannot reduce stale actor/critic
             # gradients from the final PPO mini-batch.
@@ -275,6 +280,9 @@ class MoECTS(BaseAlgorithm):
     ) -> tuple[dict[str, float], int]:
         totals = {"value": 0.0, "surrogate": 0.0, "entropy": 0.0}
         if self.pure_blind_ppo:
+            totals["mean_load_balance_loss"] = 0.0
+        elif self.student_ppo_grad:
+            totals["mean_latent_loss"] = 0.0
             totals["mean_load_balance_loss"] = 0.0
         num_updates = 0
         for batch in generator:
@@ -316,6 +324,7 @@ class MoECTS(BaseAlgorithm):
                     obs_batch[teacher_samples:student_stop],
                     actions_batch[teacher_samples:student_stop],
                     False,
+                    student_grad=self.student_ppo_grad,
                 )
                 actions_log_prob_batch, value_batch, mu_batch, sigma_batch, entropy_batch = [
                     torch.cat([teacher, student], dim=0)
@@ -356,7 +365,7 @@ class MoECTS(BaseAlgorithm):
                 + self.value_loss_coef * value_loss
                 - self.entropy_coef * entropy_batch[original_mask].mean()
             )
-            if self.pure_blind_ppo:
+            if self.pure_blind_ppo or self.student_ppo_grad:
                 gating_weights = self.policy._last_student_gating_weights
                 if gating_weights is not None:
                     mean_usage = gating_weights.mean(dim=0)
@@ -366,14 +375,32 @@ class MoECTS(BaseAlgorithm):
                     load_balance_loss = torch.zeros((), device=self.device)
                 loss = loss + self.load_balance_coef * load_balance_loss
                 totals["mean_load_balance_loss"] += load_balance_loss.item()
+            if self.student_ppo_grad:
+                student_latent = self.policy._last_student_latent
+                if student_latent is None:
+                    raise RuntimeError("MoE-CTS student_ppo_grad requires student_latent from act().")
+                with torch.no_grad():
+                    critic_obs_s = self.policy.critic_obs_normalizer(
+                        self.policy.get_critic_obs(obs_batch[teacher_samples:student_stop])
+                    )
+                    teacher_latent_s = self.policy.teacher_encoder(critic_obs_s)
+                latent_loss = (teacher_latent_s - student_latent).pow(2).mean()
+                if self.student_latent_loss_coef > 0.0:
+                    loss = loss + self.student_latent_loss_coef * latent_loss
+                totals["mean_latent_loss"] += latent_loss.item()
 
             self.optimizer.zero_grad()
+            if self.student_ppo_grad:
+                self.optimizer_stu_enc.zero_grad()
             loss.backward()
             if self.is_multi_gpu:
                 self.reduce_parameters()
             parameters = (parameter for group in self.optimizer.param_groups for parameter in group["params"])
             nn.utils.clip_grad_norm_(parameters, self.max_grad_norm)
             self.optimizer.step()
+            if self.student_ppo_grad:
+                nn.utils.clip_grad_norm_(self.policy.student_moe_encoder.parameters(), self.max_grad_norm)
+                self.optimizer_stu_enc.step()
 
             totals["value"] += value_loss.item()
             totals["surrogate"] += surrogate_loss.item()
@@ -476,6 +503,10 @@ class MoECTS(BaseAlgorithm):
                 self.learning_rate = learning_rate.item()
             for param_group in self.optimizer.param_groups:
                 param_group["lr"] = self.learning_rate
+            if self.student_ppo_grad:
+                stu_lr = min(self.student_encoder_learning_rate, self.learning_rate)
+                for param_group in self.optimizer_stu_enc.param_groups:
+                    param_group["lr"] = stu_lr
 
 
 def _split_environment_indices(

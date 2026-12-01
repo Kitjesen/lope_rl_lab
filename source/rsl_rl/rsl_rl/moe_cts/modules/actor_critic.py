@@ -132,6 +132,7 @@ class ActorCriticMoECTS(nn.Module):
             raise ValueError(f"Unsupported standard-deviation type {noise_std_type!r}.")
 
         self.distribution: Normal | None = None
+        self._last_student_latent: torch.Tensor | None = None
         self._last_student_gating_weights: torch.Tensor | None = None
         Normal.set_default_validate_args(False)
 
@@ -186,15 +187,18 @@ class ActorCriticMoECTS(nn.Module):
         if is_teacher:
             critic_obs = self.critic_obs_normalizer(self.get_critic_obs(obs))
             latent = self.teacher_encoder(critic_obs)
+            self._last_student_latent = None
             self._last_student_gating_weights = None
         elif student_grad:
             actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
             latent, gating_weights = self.student_moe_encoder(actor_obs)
+            self._last_student_latent = latent
             self._last_student_gating_weights = gating_weights
         else:
             with torch.no_grad():
                 actor_obs = self.actor_obs_normalizer(self.get_actor_obs(obs))
                 latent, gating_weights = self.student_moe_encoder(actor_obs)
+                self._last_student_latent = latent
                 self._last_student_gating_weights = gating_weights
         self._update_distribution(torch.cat([latent, single_obs], dim=-1))
         return self._distribution().sample()
