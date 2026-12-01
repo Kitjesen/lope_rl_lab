@@ -48,13 +48,18 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_JOINT_POS_WEIGHT,
     CLIMB_JOINT_POWER_WEIGHT,
     CLIMB_JOINT_TORQUE_WEIGHT,
+    CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+    CLIMB_LATERAL_DODGE_WEIGHT,
     CLIMB_LEG_ASCENT_CONTACT_SCALE,
     CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
+    CLIMB_LEG_STAIRS_CONTACT_SCALE,
+    CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
     CLIMB_REBOUND_DEADBAND_MPS,
     CLIMB_REBOUND_WEIGHT,
+    CLIMB_STAIRS_BASE_HEIGHT_SCALE,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
@@ -70,6 +75,7 @@ from lope_rl_lab.tasks.climb.mdp.rewards import (
     body_roll_l2,
     climb_aware_undesired_contacts,
     climb_height_progress,
+    climb_lateral_dodge_penalty,
     climb_rebound_penalty,
     climb_summit_success,
     climb_wall_stall_penalty,
@@ -156,6 +162,7 @@ class ClimbRewardsCfg:
             "sensor_cfg": HEIGHT_SENSOR,
             "x_range": HEIGHT_SCAN_X,
             "y_range": HEIGHT_SCAN_Y,
+            "stair_scale": CLIMB_STAIRS_BASE_HEIGHT_SCALE,
         },
     )
     ang_vel_xy_l2 = RewardTermCfg(
@@ -216,6 +223,8 @@ class ClimbRewardsCfg:
             "normal_threshold": CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
             "climb_threshold": CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
             "climb_scale": CLIMB_LEG_ASCENT_CONTACT_SCALE,
+            "stair_threshold": CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N,
+            "stair_scale": CLIMB_LEG_STAIRS_CONTACT_SCALE,
             "sensor_cfg": LEG_CONTACTS,
         },
     )
@@ -236,6 +245,15 @@ class ClimbRewardsCfg:
             "command_name": "base_velocity",
             "asset_cfg": ROBOT,
             "deadband_mps": CLIMB_REBOUND_DEADBAND_MPS,
+        },
+    )
+    climb_lateral_dodge_penalty = RewardTermCfg(
+        func=climb_lateral_dodge_penalty,
+        weight=CLIMB_LATERAL_DODGE_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "deadband_mps": CLIMB_LATERAL_DODGE_DEADBAND_MPS,
         },
     )
     climb_wall_stall_penalty = RewardTermCfg(
@@ -324,7 +342,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p6_teacher_aligned_anti_reverse_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p7_teacher_stairs_anti_strafe_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

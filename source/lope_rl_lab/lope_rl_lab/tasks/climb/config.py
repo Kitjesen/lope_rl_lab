@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.6 Teacher-aligned anti-reverse climbing (10 -> 70 cm) + GB stairs."""
+"""Pure-Python constants for v5.7 Teacher stairs + anti-strafe climbing (10 -> 70 cm) + GB stairs."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -81,6 +81,10 @@ CLIMB_TRACK_LIN_WEIGHT = 2.0
 CLIMB_TRACK_YAW_WEIGHT = 1.0
 CLIMB_HEIGHT_PROGRESS_WEIGHT = 1.5
 CLIMB_HEIGHT_PROGRESS_REF_M = 0.50
+# Lightweight velocity-gated ascent progress on stairs_up so visual Teacher actively climbs 20-25 cm
+# stairs instead of avoiding them (pure velocity-gating prevents freezing on intermediate steps).
+CLIMB_STAIRS_PROGRESS_SCALE = 0.35
+CLIMB_STAIRS_PROGRESS_MAX_M = 2.0
 # Once on summit, scale height progress by (floor + (1 - floor) * vel_gate) so stopping still
 # on the summit loses 75%+ of the height bonus (eliminating both summit freeze & spawn freeze).
 CLIMB_SUMMIT_HEIGHT_VEL_FLOOR = 0.20
@@ -89,16 +93,20 @@ CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT = 0.80
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.12
-# Active wall-climb zone aligned with Teacher's +0.80 m height-scanner horizon:
-# allows visual Teacher to pre-pitch and pre-lift the moment a wall enters scan without hitting
-# flat-posture locks, while flat approach (>0.80 m), stairs, flat tiles, and summit stay 100% locked.
+# Forward-asymmetric active wall-climb zone aligned with Teacher's +0.80 m forward scan horizon:
+# allows Teacher to pre-pitch/pre-lift on approaching walls while preventing rear walls (-0.80 m)
+# from falsely unlocking flat-approach posture locks for blind Student.
 CLIMB_ACTIVE_ZONE_SCAN_X_M = 0.80
+CLIMB_ACTIVE_ZONE_SCAN_REAR_X_M = 0.30
 CLIMB_ACTIVE_ZONE_SCAN_Y_M = 0.35
 CLIMB_ACTIVE_ZONE_SPAN_M = 0.08
 CLIMB_ACTIVE_ZONE_DZ_M = 0.08
 CLIMB_BODY_ROLL_WEIGHT = -2.0
 CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -2.5
 CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -10.0
+# On stairs_up, soften base_height_l2 to -3.0 so stepping across 20-25 cm 90-deg riser edges
+# does not punish visual Teacher for unavoidable belly height-scan jumps (flat/summit stay -10.0).
+CLIMB_STAIRS_BASE_HEIGHT_SCALE = 0.30
 CLIMB_FEET_REGULATION_WEIGHT = -0.25
 # On stairs_up, scale feet_regulation down to locomotion's exact -0.05 and widen joint excess deadband
 # to 0.65 rad (while keeping orientation_l2 off on stairs so 25-30 deg stair pitch is unimpeded).
@@ -121,16 +129,22 @@ CLIMB_FEET_SLIDE_WEIGHT = -0.15
 CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 15.0
 CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 60.0
 CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.25
+# On stairs_up, relax shin/thigh riser-brushing contacts so visual Teacher steps onto 20-25 cm stairs.
+CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N = 45.0
+CLIMB_LEG_STAIRS_CONTACT_SCALE = 0.35
 CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.35
-# v5.6 Teacher-aligned anti-reverse wall-entry:
-# - Tile-wide anti-reverse penalty (-1.5 across climb/stairs tiles) closes Teacher's 0.80 m reverse-dodge loophole.
-# - Balanced ascent chest contact (50 N / 0.45x / -0.80) and gentle base-stall (-0.5) remove the v5.5 wall-entry cliff.
+# v5.7 Teacher-aligned anti-reverse & anti-strafe wall-entry:
+# - Tile-wide anti-reverse (-1.8) + lateral-dodge (-1.2, deadband 0.15 m/s) close both backward
+#   and sideways wall-dodging loopholes without creating a harsh wall-entry contact cliff.
+# - Balanced ascent chest contact (50 N / 0.45x / -0.80) and proportional base-stall (-0.5).
 CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
 CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 50.0
 CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.45
 CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
 CLIMB_REBOUND_DEADBAND_MPS = 0.05
-CLIMB_REBOUND_WEIGHT = -1.5
+CLIMB_REBOUND_WEIGHT = -1.8
+CLIMB_LATERAL_DODGE_DEADBAND_MPS = 0.15
+CLIMB_LATERAL_DODGE_WEIGHT = -1.2
 CLIMB_WALL_STALL_MIN_DZ_M = 0.10
 CLIMB_WALL_STALL_MIN_VX_MPS = 0.25
 CLIMB_WALL_STALL_WEIGHT = -0.5
