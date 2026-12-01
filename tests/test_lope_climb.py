@@ -44,6 +44,8 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_REBOUND_DEADBAND_MPS,
+    CLIMB_REBOUND_WEIGHT,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
@@ -54,6 +56,9 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_TERRAIN,
     CLIMB_TERRAIN_MAX_COMMANDS,
     CLIMB_TRACK_LIN_WEIGHT,
+    CLIMB_WALL_STALL_MIN_DZ_M,
+    CLIMB_WALL_STALL_MIN_VX_MPS,
+    CLIMB_WALL_STALL_WEIGHT,
 )
 
 
@@ -194,6 +199,8 @@ def _load_compute_climb_level_updates():
             compute_absolute_height_progress,
             compute_active_climb_zone,
             compute_anti_dodge_lin_vel_exp,
+            compute_climb_rebound_l2,
+            compute_climb_wall_stall,
             compute_deadband_joint_deviation_l2,
             compute_on_summit_clean,
             compute_summit_success_pulse,
@@ -207,6 +214,8 @@ def _load_compute_climb_level_updates():
         compute_absolute_height_progress,
         compute_active_climb_zone,
         compute_anti_dodge_lin_vel_exp,
+        compute_climb_rebound_l2,
+        compute_climb_wall_stall,
         compute_deadband_joint_deviation_l2,
         compute_summit_success_pulse,
         compute_on_summit_clean,
@@ -269,7 +278,13 @@ class LopeClimbTests(unittest.TestCase):
         self.assertLess(CLIMB_JOINT_POS_WEIGHT, 0.0)
         self.assertGreaterEqual(CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, 12.0)
         self.assertGreater(CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N, CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N)
-        self.assertGreater(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 40.0)
+        # v5.5 fluid blind wall-entry: tighter chest-slam cap + rebound & base-stall penalties
+        self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 30.0, places=6)
+        self.assertAlmostEqual(CLIMB_REBOUND_DEADBAND_MPS, 0.05, places=6)
+        self.assertAlmostEqual(CLIMB_REBOUND_WEIGHT, -2.5, places=6)
+        self.assertAlmostEqual(CLIMB_WALL_STALL_MIN_DZ_M, 0.10, places=6)
+        self.assertAlmostEqual(CLIMB_WALL_STALL_MIN_VX_MPS, 0.25, places=6)
+        self.assertAlmostEqual(CLIMB_WALL_STALL_WEIGHT, -1.2, places=6)
         self.assertEqual(
             set(CLIMB_TERRAIN_MAX_COMMANDS),
             {"box_ring_up", "stepped_high_platform", "stairs_up", "flat"},
@@ -313,7 +328,7 @@ class LopeClimbTests(unittest.TestCase):
                 self.assertAlmostEqual(float(sz_vals[-1]), h, places=6)
                 self.assertTrue(any(abs(v - 0.5 * h) < 1e-5 for v in sz_vals))
 
-    def test_climb_elevation_curriculum_and_v5p3_reward_helpers(self):
+    def test_climb_elevation_curriculum_and_v5p5_reward_helpers(self):
         import math
         import torch
 
@@ -322,11 +337,45 @@ class LopeClimbTests(unittest.TestCase):
             abs_progress,
             active_zone,
             anti_dodge_vel,
+            rebound_l2,
+            wall_stall,
             deadband_l2,
             summit_pulse,
             summit_clean,
             heading_locked_terrains,
         ) = _load_compute_climb_level_updates()
+        # v5.5 anti-rebound & wall-stall helpers:
+        # 0: advancing into wall (vx=+0.80, dz=0.0) -> rebound=0.0, stall=0.0
+        # 1: slight touch pause (vx=-0.04, dz=0.0) -> rebound=0.0 (inside 0.05 deadband), stall=1.0
+        # 2: backward wall bounce (vx=-0.55, dz=0.0) -> rebound=(0.55-0.05)^2=0.25, stall=1.0
+        # 3: already lifting up wall (vx=0.0, dz=0.15>=0.10) -> rebound=0.0, stall=0.0
+        # 4: outside climb zone (vx=-0.60, in_zone=False) -> rebound=0.0, stall=0.0
+        # 5: zero command in climb zone (cmd=0, vx=-0.50) -> rebound=0.0, stall=0.0
+        lin_w_r = torch.tensor(
+            [[0.80, 0.0], [-0.04, 0.0], [-0.55, 0.0], [0.0, 0.0], [-0.60, 0.0], [-0.50, 0.0]],
+            dtype=torch.float32,
+        )
+        cmd_r = torch.tensor(
+            [[0.80, 0.0], [0.80, 0.0], [0.80, 0.0], [0.80, 0.0], [0.80, 0.0], [0.0, 0.0]],
+            dtype=torch.float32,
+        )
+        yaw_r = torch.zeros(6, dtype=torch.float32)
+        dz_r = torch.tensor([0.0, 0.0, 0.0, 0.15, 0.0, 0.0], dtype=torch.float32)
+        zone_r = torch.tensor([True, True, True, True, False, True], dtype=torch.bool)
+        reb = rebound_l2(lin_w_r, cmd_r, yaw_r, zone_r)
+        stl = wall_stall(lin_w_r, cmd_r, yaw_r, dz_r, zone_r)
+        self.assertAlmostEqual(float(reb[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(reb[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(reb[2]), 0.25, places=5)
+        self.assertAlmostEqual(float(reb[3]), 0.0, places=6)
+        self.assertAlmostEqual(float(reb[4]), 0.0, places=6)
+        self.assertAlmostEqual(float(reb[5]), 0.0, places=6)
+        self.assertAlmostEqual(float(stl[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(stl[1]), 1.0, places=5)
+        self.assertAlmostEqual(float(stl[2]), 1.0, places=5)
+        self.assertAlmostEqual(float(stl[3]), 0.0, places=6)
+        self.assertAlmostEqual(float(stl[4]), 0.0, places=6)
+        self.assertAlmostEqual(float(stl[5]), 0.0, places=6)
         # Stairs must share anti-dodge heading lock with climb tiles; flat remains free body-frame.
         self.assertEqual(
             set(heading_locked_terrains),

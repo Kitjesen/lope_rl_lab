@@ -16,10 +16,13 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_ON_SUMMIT_HEIGHT_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
+    CLIMB_REBOUND_DEADBAND_MPS,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_SUMMIT_CLEARANCE_M,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
+    CLIMB_WALL_STALL_MIN_DZ_M,
+    CLIMB_WALL_STALL_MIN_VX_MPS,
 )
 from lope_rl_lab.tasks.climb.terrain_cfg import climb_level_height_m
 from lope_rl_lab.tasks.locomotion.config import TRACK_LIN_STD
@@ -422,14 +425,102 @@ def flat_or_summit_joint_deviation_l2(
     return torch.where(in_climb_zone, torch.zeros_like(penalty), penalty)
 
 
+def _commanded_forward_speed_w(lin_vel_w, cmd_xy, desired_yaw):
+    """Project world XY velocity onto the commanded world motion unit direction."""
+    cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
+    safe_speed = torch.clamp(cmd_speed, min=1.0e-6)
+    ux_b = cmd_xy[:, 0] / safe_speed
+    uy_b = cmd_xy[:, 1] / safe_speed
+    cy = torch.cos(desired_yaw)
+    sy = torch.sin(desired_yaw)
+    ux_w = cy * ux_b - sy * uy_b
+    uy_w = sy * ux_b + cy * uy_b
+    v_along = lin_vel_w[:, 0] * ux_w + lin_vel_w[:, 1] * uy_w
+    return v_along, cmd_speed
+
+
+def compute_climb_rebound_l2(
+    lin_vel_w,
+    cmd_xy,
+    desired_yaw,
+    in_climb_zone,
+    deadband_mps: float = CLIMB_REBOUND_DEADBAND_MPS,
+    min_cmd_mps: float = 0.20,
+):
+    """Pure tensor helper: squared backward recoil speed when actively commanded into a climb wall."""
+    v_along, cmd_speed = _commanded_forward_speed_w(lin_vel_w, cmd_xy, desired_yaw)
+    rebound = torch.clamp(-v_along - float(deadband_mps), min=0.0)
+    active = in_climb_zone & (cmd_speed > float(min_cmd_mps))
+    return torch.where(active, torch.square(rebound), torch.zeros_like(rebound))
+
+
+def climb_rebound_penalty(
+    env,
+    command_name: str = "base_velocity",
+    asset_cfg=None,
+    deadband_mps: float = CLIMB_REBOUND_DEADBAND_MPS,
+) -> torch.Tensor:
+    """Penalize bouncing backward off a vertical wall so forward momentum converts directly into lift-off."""
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    robot = env.scene[robot_name]
+    cmd = env.command_manager.get_term(command_name)
+    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
+    lin_vel_w = tensor(robot.data.root_lin_vel_w)
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    return compute_climb_rebound_l2(lin_vel_w, cmd_xy, cmd.desired_yaw, in_climb_zone, deadband_mps=deadband_mps)
+
+
+def compute_climb_wall_stall(
+    lin_vel_w,
+    cmd_xy,
+    desired_yaw,
+    dz,
+    in_climb_zone,
+    min_dz_m: float = CLIMB_WALL_STALL_MIN_DZ_M,
+    min_vx_mps: float = CLIMB_WALL_STALL_MIN_VX_MPS,
+    min_cmd_mps: float = 0.20,
+):
+    """Pure tensor helper: smooth [0, 1] penalty for stalling at the base of a wall without lifting."""
+    v_along, cmd_speed = _commanded_forward_speed_w(lin_vel_w, cmd_xy, desired_yaw)
+    stalled = in_climb_zone & (cmd_speed > float(min_cmd_mps)) & (dz < float(min_dz_m))
+    deficit = torch.clamp((float(min_vx_mps) - v_along) / float(min_vx_mps), min=0.0, max=1.0)
+    return torch.where(stalled, deficit, torch.zeros_like(deficit))
+
+
+def climb_wall_stall_penalty(
+    env,
+    command_name: str = "base_velocity",
+    asset_cfg=None,
+    min_dz_m: float = CLIMB_WALL_STALL_MIN_DZ_M,
+    min_vx_mps: float = CLIMB_WALL_STALL_MIN_VX_MPS,
+) -> torch.Tensor:
+    """Penalize hesitating at wall base after tactile contact instead of lifting immediately."""
+    robot_name = asset_cfg.name if asset_cfg is not None else "robot"
+    robot = env.scene[robot_name]
+    cmd = env.command_manager.get_term(command_name)
+    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
+    lin_vel_w = tensor(robot.data.root_lin_vel_w)
+    root_z = tensor(robot.data.root_pos_w)[:, 2]
+    origin_z = env.scene.env_origins[:, 2]
+    dz = root_z - (origin_z + STANDING_HEIGHT_M)
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    return compute_climb_wall_stall(
+        lin_vel_w, cmd_xy, cmd.desired_yaw, dz, in_climb_zone, min_dz_m=min_dz_m, min_vx_mps=min_vx_mps
+    )
+
+
 __all__ = [
     "body_roll_l2",
     "climb_aware_undesired_contacts",
     "climb_height_progress",
+    "climb_rebound_penalty",
     "climb_summit_success",
+    "climb_wall_stall_penalty",
     "compute_absolute_height_progress",
     "compute_active_climb_zone",
     "compute_anti_dodge_lin_vel_exp",
+    "compute_climb_rebound_l2",
+    "compute_climb_wall_stall",
     "compute_deadband_joint_deviation_l2",
     "compute_on_summit_clean",
     "compute_summit_success_pulse",

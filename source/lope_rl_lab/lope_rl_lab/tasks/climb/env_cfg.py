@@ -53,19 +53,26 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_REBOUND_DEADBAND_MPS,
+    CLIMB_REBOUND_WEIGHT,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
     CLIMB_TRACK_YAW_WEIGHT,
+    CLIMB_WALL_STALL_MIN_DZ_M,
+    CLIMB_WALL_STALL_MIN_VX_MPS,
+    CLIMB_WALL_STALL_WEIGHT,
 )
 from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
 from lope_rl_lab.tasks.climb.mdp.rewards import (
     body_roll_l2,
     climb_aware_undesired_contacts,
     climb_height_progress,
+    climb_rebound_penalty,
     climb_summit_success,
+    climb_wall_stall_penalty,
     flat_or_summit_base_height_l2,
     flat_or_summit_feet_regulation,
     flat_or_summit_joint_deviation_l2,
@@ -222,6 +229,25 @@ class ClimbRewardsCfg:
             "sensor_cfg": BASE_CONTACT,
         },
     )
+    climb_rebound_penalty = RewardTermCfg(
+        func=climb_rebound_penalty,
+        weight=CLIMB_REBOUND_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "deadband_mps": CLIMB_REBOUND_DEADBAND_MPS,
+        },
+    )
+    climb_wall_stall_penalty = RewardTermCfg(
+        func=climb_wall_stall_penalty,
+        weight=CLIMB_WALL_STALL_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "min_dz_m": CLIMB_WALL_STALL_MIN_DZ_M,
+            "min_vx_mps": CLIMB_WALL_STALL_MIN_VX_MPS,
+        },
+    )
     flat_or_summit_hip_pos_l2 = RewardTermCfg(
         func=flat_or_summit_joint_deviation_l2,
         weight=CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT,
@@ -298,7 +324,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p4_4wall_pit_stair_free_pitch_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p5_fluid_touch_lift_no_rebound_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

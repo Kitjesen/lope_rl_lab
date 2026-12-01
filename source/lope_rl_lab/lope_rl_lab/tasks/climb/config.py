@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.4 4-wall-pit posture-locked + stair-compatible climbing (10 -> 70 cm)."""
+"""Pure-Python constants for v5.5 fluid blind touch-and-lift climbing (10 -> 70 cm) + GB stairs."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -120,10 +120,17 @@ CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 15.0
 CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 60.0
 CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.25
 CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.35
-CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
-CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 80.0
-CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.4
-CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
+# v5.5 fluid blind wall-entry: block hard chest slamming and backward rebound/hesitation at wall base
+# so the blind Student lifts immediately on the first light front-paw touch without bouncing back.
+CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 30.0
+CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 30.0
+CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.85
+CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -1.20
+CLIMB_REBOUND_DEADBAND_MPS = 0.05
+CLIMB_REBOUND_WEIGHT = -2.5
+CLIMB_WALL_STALL_MIN_DZ_M = 0.10
+CLIMB_WALL_STALL_MIN_VX_MPS = 0.25
+CLIMB_WALL_STALL_WEIGHT = -1.2
 CLIMB_HIP_POS_WEIGHT = -0.10
 CLIMB_JOINT_POS_WEIGHT = -0.015
 
