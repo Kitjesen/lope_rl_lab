@@ -138,10 +138,10 @@ def compute_active_climb_zone(
 
 
 def _active_climb_zone_mask(env, asset_cfg=None, sensor_cfg=None) -> torch.Tensor:
-    """Detect envs actively within ~0.50 m of a climb wall or lifting up it.
+    """Detect envs actively within Teacher's ~0.80 m forward wall horizon or lifting up a wall.
 
     Keeps full clean locomotion guardrails (base height, torso orientation, feet regulation,
-    and shin contacts) active across the flat spawn approach floor, stairs, flat tiles, and summit.
+    and shin contacts) active across the flat spawn approach floor (>0.80 m), stairs, flat tiles, and summit.
     """
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
@@ -460,14 +460,14 @@ def climb_rebound_penalty(
     asset_cfg=None,
     deadband_mps: float = CLIMB_REBOUND_DEADBAND_MPS,
 ) -> torch.Tensor:
-    """Penalize bouncing backward off a vertical wall so forward momentum converts directly into lift-off."""
+    """Penalize reversing against forward command anywhere on climb/stairs tiles (closes 0.80 m wall-dodge loophole)."""
     robot_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[robot_name]
     cmd = env.command_manager.get_term(command_name)
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     lin_vel_w = tensor(robot.data.root_lin_vel_w)
-    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
-    return compute_climb_rebound_l2(lin_vel_w, cmd_xy, cmd.desired_yaw, in_climb_zone, deadband_mps=deadband_mps)
+    heading_locked = env_is_heading_locked(env)
+    return compute_climb_rebound_l2(lin_vel_w, cmd_xy, cmd.desired_yaw, heading_locked, deadband_mps=deadband_mps)
 
 
 def compute_climb_wall_stall(

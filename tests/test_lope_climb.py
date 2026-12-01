@@ -22,7 +22,9 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_ACTIVE_ZONE_SCAN_Y_M,
     CLIMB_ACTIVE_ZONE_SPAN_M,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
+    CLIMB_BASE_ASCENT_CONTACT_SCALE,
     CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
+    CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_DEMOTE_HEIGHT_RATIO,
     CLIMB_ENTROPY_COEF,
@@ -40,6 +42,7 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
     CLIMB_HIP_POS_WEIGHT,
+    CLIMB_INITIAL_RANGES,
     CLIMB_JOINT_POS_WEIGHT,
     CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
@@ -196,6 +199,7 @@ def _load_compute_climb_level_updates():
         from lope_rl_lab.tasks.climb.mdp.curriculums import compute_climb_level_updates
         from lope_rl_lab.tasks.climb.mdp.rewards import (
             _HEADING_LOCKED_SUB_TERRAINS,
+            climb_rebound_penalty,
             compute_absolute_height_progress,
             compute_active_climb_zone,
             compute_anti_dodge_lin_vel_exp,
@@ -205,6 +209,8 @@ def _load_compute_climb_level_updates():
             compute_on_summit_clean,
             compute_summit_success_pulse,
         )
+        import inspect
+        reb_src = inspect.getsource(climb_rebound_penalty)
     finally:
         for name in installed:
             sys.modules.pop(name, None)
@@ -220,25 +226,33 @@ def _load_compute_climb_level_updates():
         compute_summit_success_pulse,
         compute_on_summit_clean,
         _HEADING_LOCKED_SUB_TERRAINS,
+        reb_src,
     )
 
 
 class LopeClimbTests(unittest.TestCase):
-    def test_v5p4_4wall_pit_posture_locked_and_stair_compatible_config(self):
+    def test_v5p6_teacher_aligned_anti_reverse_and_stair_compatible_config(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
         self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
         self.assertEqual(CLIMB_TERRAIN["size"], (11.0, 11.0))
         self.assertEqual(CLIMB_TERRAIN["num_rows"], 25)
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
-        self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.2, 4.4))
+        self.assertEqual(CLIMB_TERRAIN["max_init_terrain_level"], 24)
+        self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.6, 4.4))
         self.assertEqual(CLIMB_TERRAIN["stairs_up_proportion"], 0.25)
+        # Bidirectional flat velocity from iter 0 prevents Student reverse-lock; climb/stairs clamp to [0.0, 1.0]
+        # (preserving exact 0.0 zero-command stop while preventing negative-vx stair collapse).
+        self.assertEqual(CLIMB_INITIAL_RANGES["lin_vel_x"], (-0.5, 1.0))
+        for fwd_tile in ("box_ring_up", "stepped_high_platform", "stairs_up"):
+            self.assertEqual(CLIMB_TERRAIN_MAX_COMMANDS[fwd_tile]["lin_vel_x"], (0.0, 1.0))
+        self.assertLess(CLIMB_TERRAIN_MAX_COMMANDS["flat"]["lin_vel_x"][0], -0.5)
         # Keep visual Teacher (50%) + blind Student (50%) with centered height scanner
         self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.5)
         self.assertEqual(CLIMB_ENTROPY_COEF, 0.004)
         self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.0)
         self.assertEqual(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
-        # Guided climbing + v5.2 velocity-gated summit + v5.3/v5.4 posture lock & stair pitch freedom
+        # Guided climbing + v5.2 velocity-gated summit + v5.3/v5.4 posture lock + v5.6 Teacher 0.80 m alignment
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_REF_M, 0.50, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_HEIGHT_VEL_FLOOR, 0.20, places=6)
@@ -247,7 +261,7 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_ON_SUMMIT_CLEAN_WEIGHT, 1.8, places=6)
         self.assertAlmostEqual(CLIMB_TRACK_LIN_WEIGHT, 2.0, places=6)
         self.assertAlmostEqual(CLIMB_DEMOTE_HEIGHT_RATIO, 0.25, places=6)
-        self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SCAN_X_M, 0.50, places=6)
+        self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SCAN_X_M, 0.80, places=6)
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SCAN_Y_M, 0.35, places=6)
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_SPAN_M, 0.08, places=6)
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_DZ_M, 0.08, places=6)
@@ -278,13 +292,15 @@ class LopeClimbTests(unittest.TestCase):
         self.assertLess(CLIMB_JOINT_POS_WEIGHT, 0.0)
         self.assertGreaterEqual(CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, 12.0)
         self.assertGreater(CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N, CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N)
-        # v5.5 fluid blind wall-entry: tighter chest-slam cap + rebound & base-stall penalties
-        self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 30.0, places=6)
+        # v5.6 balanced wall-entry & tile-wide anti-reverse (removes v5.5 wall-shyness cliff)
+        self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 50.0, places=6)
+        self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_SCALE, 0.45, places=6)
+        self.assertAlmostEqual(CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT, -0.80, places=6)
         self.assertAlmostEqual(CLIMB_REBOUND_DEADBAND_MPS, 0.05, places=6)
-        self.assertAlmostEqual(CLIMB_REBOUND_WEIGHT, -2.5, places=6)
+        self.assertAlmostEqual(CLIMB_REBOUND_WEIGHT, -1.5, places=6)
         self.assertAlmostEqual(CLIMB_WALL_STALL_MIN_DZ_M, 0.10, places=6)
         self.assertAlmostEqual(CLIMB_WALL_STALL_MIN_VX_MPS, 0.25, places=6)
-        self.assertAlmostEqual(CLIMB_WALL_STALL_WEIGHT, -1.2, places=6)
+        self.assertAlmostEqual(CLIMB_WALL_STALL_WEIGHT, -0.5, places=6)
         self.assertEqual(
             set(CLIMB_TERRAIN_MAX_COMMANDS),
             {"box_ring_up", "stepped_high_platform", "stairs_up", "flat"},
@@ -311,7 +327,7 @@ class LopeClimbTests(unittest.TestCase):
         self.assertEqual(diff_to_row(1.0), 24)
 
         for h in (0.15, 0.45, 0.70):
-            for pw in (2.2, 4.4):
+            for pw in (2.6, 4.4):
                 mesh, origin = build_ring(size=CLIMB_TERRAIN["size"], platform_width=pw, wall_height=h)
                 self.assertTrue(np.isfinite(mesh.vertices).all())
                 self.assertAlmostEqual(origin[2], 0.0, places=9)
@@ -343,7 +359,12 @@ class LopeClimbTests(unittest.TestCase):
             summit_pulse,
             summit_clean,
             heading_locked_terrains,
+            reb_src,
         ) = _load_compute_climb_level_updates()
+        # v5.6: climb_rebound_penalty must apply tile-wide across heading-locked climb/stairs tiles
+        # (not only <= 0.50 m active wall zone), closing Teacher's 0.80 m reverse-dodge loophole.
+        self.assertIn("env_is_heading_locked(env)", reb_src)
+        self.assertNotIn("_active_climb_zone_mask", reb_src)
         # v5.5 anti-rebound & wall-stall helpers:
         # 0: advancing into wall (vx=+0.80, dz=0.0) -> rebound=0.0, stall=0.0
         # 1: slight touch pause (vx=-0.04, dz=0.0) -> rebound=0.0 (inside 0.05 deadband), stall=1.0

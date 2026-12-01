@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.5 fluid blind touch-and-lift climbing (10 -> 70 cm) + GB stairs."""
+"""Pure-Python constants for v5.6 Teacher-aligned anti-reverse climbing (10 -> 70 cm) + GB stairs."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -31,12 +31,12 @@ CLIMB_TERRAIN = {
     "border_width": 25.0,
     "num_rows": CLIMB_NUM_ROWS,
     "num_cols": CLIMB_NUM_COLS,
-    "max_init_terrain_level": 3,  # Init across L0..L3 (10.0, 12.5, 15.0, 17.5 cm)
+    "max_init_terrain_level": 24,  # Uniform full-height init (10 -> 70 cm) so Teacher/Student practice 30-70 cm equally
     "height_range": CLIMB_HEIGHT_RANGE_M,
-    # Randomized 4-sided walled pit (2.2-4.4 m) inside 11 m x 11 m tiles:
-    # covers both tight 4-wall corners and wide single-wall views in Teacher's 1.6m x 1.0m scan
-    # while leaving 3.3-4.4 m summit landing decks on all 4 sides.
-    "platform_width_range": (2.2, 4.4),
+    # Randomized 4-sided walled pit (2.6-4.4 m) inside 11 m x 11 m tiles:
+    # 0.5*2.6=1.30 m wall distance guarantees clean flat approach before the 0.80 m Teacher scan horizon
+    # while leaving 3.3-4.2 m summit landing decks on all 4 sides.
+    "platform_width_range": (2.6, 4.4),
     "mid_tread_width": 0.70,
     # Exact integer columns on num_cols=16:
     # 6 box_ring_up + 3 stepped_high_platform + 4 stairs_up + 3 flat (43.75% stair/flat anchor)
@@ -46,20 +46,21 @@ CLIMB_TERRAIN = {
     "flat_proportion": 0.1875,
 }
 
-# Command bounds: steady forward drive on climb walls; omnidirectional on stairs & flat.
+# Command bounds: expose bidirectional reversal on flat from iter 0 (eliminating Student reverse-lock)
+# while clamping climb walls and stairs to [0.0, 1.0] (strictly forward drive + exact 0.0 zero-cmd stop).
 CLIMB_INITIAL_RANGES = {
-    "lin_vel_x": (0.3, 1.0),
-    "lin_vel_y": (-0.25, 0.25),
-    "ang_vel_yaw": (-0.5, 0.5),
+    "lin_vel_x": (-0.5, 1.0),
+    "lin_vel_y": (-0.30, 0.30),
+    "ang_vel_yaw": (-0.6, 0.6),
 }
 CLIMB_COMMAND_RANGE_CURRICULUM = (
-    {"iter": 3000, "lin_vel_x": (-0.2, 1.2), "lin_vel_y": (-0.4, 0.4), "ang_vel_yaw": (-0.8, 0.8)},
-    {"iter": 10000, "lin_vel_x": (-0.5, 1.5), "lin_vel_y": (-0.6, 0.6), "ang_vel_yaw": (-1.2, 1.2)},
+    {"iter": 3000, "lin_vel_x": (-0.8, 1.2), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    {"iter": 10000, "lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.5, 1.5)},
 )
 CLIMB_TERRAIN_MAX_COMMANDS = {
-    "box_ring_up": {"lin_vel_x": (-0.2, 1.0), "lin_vel_y": (-0.3, 0.3), "ang_vel_yaw": (-0.6, 0.6)},
-    "stepped_high_platform": {"lin_vel_x": (-0.2, 1.0), "lin_vel_y": (-0.3, 0.3), "ang_vel_yaw": (-0.6, 0.6)},
-    "stairs_up": {"lin_vel_x": (-0.6, 1.0), "lin_vel_y": (-0.5, 0.5), "ang_vel_yaw": (-1.0, 1.0)},
+    "box_ring_up": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "stepped_high_platform": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.30, 0.30), "ang_vel_yaw": (-0.6, 0.6)},
+    "stairs_up": {"lin_vel_x": (0.0, 1.0), "lin_vel_y": (-0.35, 0.35), "ang_vel_yaw": (-0.6, 0.6)},
     "flat": {"lin_vel_x": (-1.2, 1.5), "lin_vel_y": (-0.8, 0.8), "ang_vel_yaw": (-1.5, 1.5)},
 }
 CLIMB_ZERO_COMMAND_CURRICULUM = {
@@ -88,9 +89,10 @@ CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT = 0.80
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.12
-# Active wall-climb zone detection: posture/gait/contact guardrails stay 100% active across
-# flat approach floor, stairs, and summit; only relax within ~0.50 m of a vertical wall or while lifting.
-CLIMB_ACTIVE_ZONE_SCAN_X_M = 0.50
+# Active wall-climb zone aligned with Teacher's +0.80 m height-scanner horizon:
+# allows visual Teacher to pre-pitch and pre-lift the moment a wall enters scan without hitting
+# flat-posture locks, while flat approach (>0.80 m), stairs, flat tiles, and summit stay 100% locked.
+CLIMB_ACTIVE_ZONE_SCAN_X_M = 0.80
 CLIMB_ACTIVE_ZONE_SCAN_Y_M = 0.35
 CLIMB_ACTIVE_ZONE_SPAN_M = 0.08
 CLIMB_ACTIVE_ZONE_DZ_M = 0.08
@@ -120,17 +122,18 @@ CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 15.0
 CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 60.0
 CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.25
 CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.35
-# v5.5 fluid blind wall-entry: block hard chest slamming and backward rebound/hesitation at wall base
-# so the blind Student lifts immediately on the first light front-paw touch without bouncing back.
-CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 30.0
-CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 30.0
-CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.85
-CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -1.20
+# v5.6 Teacher-aligned anti-reverse wall-entry:
+# - Tile-wide anti-reverse penalty (-1.5 across climb/stairs tiles) closes Teacher's 0.80 m reverse-dodge loophole.
+# - Balanced ascent chest contact (50 N / 0.45x / -0.80) and gentle base-stall (-0.5) remove the v5.5 wall-entry cliff.
+CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
+CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 50.0
+CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.45
+CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
 CLIMB_REBOUND_DEADBAND_MPS = 0.05
-CLIMB_REBOUND_WEIGHT = -2.5
+CLIMB_REBOUND_WEIGHT = -1.5
 CLIMB_WALL_STALL_MIN_DZ_M = 0.10
 CLIMB_WALL_STALL_MIN_VX_MPS = 0.25
-CLIMB_WALL_STALL_WEIGHT = -1.2
+CLIMB_WALL_STALL_WEIGHT = -0.5
 CLIMB_HIP_POS_WEIGHT = -0.10
 CLIMB_JOINT_POS_WEIGHT = -0.015
 
