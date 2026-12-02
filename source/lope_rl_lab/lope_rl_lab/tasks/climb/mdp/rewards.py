@@ -1,4 +1,4 @@
-"""Pure-blind asymmetric climb guidance, Spot-style trot GaitReward on flat & stairs_down, silky zero-pause/zero-flail ascent."""
+"""Pure-blind asymmetric climb guidance, level-torso rhythmic trot on 20 cm stairs (fwd & rev), silky 70 cm ascent."""
 from __future__ import annotations
 
 import torch
@@ -31,8 +31,11 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_REBOUND_DEADBAND_MPS,
     CLIMB_REBOUND_L1_WEIGHT,
     CLIMB_REBOUND_L2_WEIGHT,
+    CLIMB_STAIR_FEET_STUMBLE_FORCE_RATIO,
+    CLIMB_STAIR_FEET_STUMBLE_MIN_XY_N,
     CLIMB_STAIR_STALL_MIN_VX_MPS,
     CLIMB_STAIRS_BASE_HEIGHT_SCALE,
+    CLIMB_STAIRS_BASE_HEIGHT_TARGET_M,
     CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE,
     CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT,
     CLIMB_STAIRS_DOWN_BOTH_REAR_AIR_WEIGHT,
@@ -43,14 +46,23 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_DOWN_FOOT_IMPACT_SCALE,
     CLIMB_STAIRS_DOWN_FOOT_IMPACT_THRESHOLD_N,
     CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE,
+    CLIMB_STAIRS_DOWN_PITCH_DEADBAND_SIN,
     CLIMB_STAIRS_DOWN_TROT_GAIT_SCALE,
     CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
     CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS,
     CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS,
+    CLIMB_STAIRS_FEET_AIR_TIME_MAX_S,
+    CLIMB_STAIRS_FEET_AIR_TIME_THRESHOLD_S,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_PROGRESS_MAX_M,
     CLIMB_STAIRS_PROGRESS_SCALE,
+    CLIMB_STAIRS_TROT_GAIT_SYNC_STD,
+    CLIMB_STAIRS_UP_AIRBORNE_HOP_SCALE,
+    CLIMB_STAIRS_UP_FEET_AIR_TIME_SCALE,
     CLIMB_STAIRS_UP_PAIR_MEAN_SCALE,
+    CLIMB_STAIRS_UP_PITCH_DEADBAND_SIN,
+    CLIMB_STAIRS_UP_PITCH_SCALE,
+    CLIMB_STAIRS_UP_TROT_GAIT_SCALE,
     CLIMB_SUMMIT_CLEARANCE_M,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_RECOIL_DECAY_M,
@@ -514,6 +526,50 @@ def flat_or_summit_orientation_l2(env, asset_cfg) -> torch.Tensor:
     return torch.where(exempt, torch.zeros_like(tilt), tilt)
 
 
+def compute_stairs_pitch_l2(
+    gravity_b,
+    is_eff_up,
+    is_eff_down,
+    up_deadband_sin: float = CLIMB_STAIRS_UP_PITCH_DEADBAND_SIN,
+    down_deadband_sin: float = CLIMB_STAIRS_DOWN_PITCH_DEADBAND_SIN,
+    up_scale: float = CLIMB_STAIRS_UP_PITCH_SCALE,
+):
+    """Pure tensor helper: deadband sagittal pitch guardrail on stairs (kills 35-41 deg nose-dive on stairs_down).
+
+    Strictly sagittal-mirror and forward/reverse symmetric (depends only on ``|g_x|``).
+    Returns 0.0 on flat/summit and vertical climb walls.
+    """
+    abs_gx = torch.abs(gravity_b[:, 0])
+    ex_down = torch.clamp(abs_gx - float(down_deadband_sin), min=0.0)
+    ex_up = torch.clamp(abs_gx - float(up_deadband_sin), min=0.0)
+    pen = torch.where(is_eff_down, torch.square(ex_down), torch.zeros_like(abs_gx))
+    pen = torch.where(is_eff_up, float(up_scale) * torch.square(ex_up), pen)
+    return pen
+
+
+def stairs_pitch_l2(
+    env,
+    asset_cfg,
+    command_name: str = "base_velocity",
+    sensor_cfg=None,
+    up_deadband_sin: float = CLIMB_STAIRS_UP_PITCH_DEADBAND_SIN,
+    down_deadband_sin: float = CLIMB_STAIRS_DOWN_PITCH_DEADBAND_SIN,
+    up_scale: float = CLIMB_STAIRS_UP_PITCH_SCALE,
+) -> torch.Tensor:
+    """Keep torso calm & level (~14 deg deadband) on stairs_down while leaving stairs_up free to 22 deg; 0 on walls."""
+    robot = env.scene[asset_cfg.name]
+    g_b = tensor(robot.data.projected_gravity_b)
+    eff_up, eff_down = _stairs_ascent_descent_masks(env, command_name=command_name, sensor_cfg=sensor_cfg)
+    return compute_stairs_pitch_l2(
+        gravity_b=g_b,
+        is_eff_up=eff_up,
+        is_eff_down=eff_down,
+        up_deadband_sin=up_deadband_sin,
+        down_deadband_sin=down_deadband_sin,
+        up_scale=up_scale,
+    )
+
+
 def flat_or_summit_base_height_l2(
     env,
     target_height: float,
@@ -521,12 +577,13 @@ def flat_or_summit_base_height_l2(
     sensor_cfg,
     x_range,
     y_range,
+    stair_target_height: float | None = CLIMB_STAIRS_BASE_HEIGHT_TARGET_M,
     stair_up_scale: float = CLIMB_STAIRS_BASE_HEIGHT_SCALE,
     stair_down_scale: float = CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE,
     command_name: str = "base_velocity",
 ) -> torch.Tensor:
-    """Strict base height on flat/summit, firmer on downhill stairs (0.70x), softer on uphill stairs (0.30x), 0 in wall zone."""
-    penalty = go2_rewards.base_height_l2(
+    """Strict 0.325 m height on flat/summit, 0.295 m target on stairs (0.45x down / 0.30x up for leg reach), 0 in wall zone."""
+    pen_flat = go2_rewards.base_height_l2(
         env,
         target_height=target_height,
         asset_cfg=asset_cfg,
@@ -534,10 +591,21 @@ def flat_or_summit_base_height_l2(
         x_range=x_range,
         y_range=y_range,
     )
+    if stair_target_height is not None and abs(float(stair_target_height) - float(target_height)) > 1.0e-6:
+        pen_stair = go2_rewards.base_height_l2(
+            env,
+            target_height=float(stair_target_height),
+            asset_cfg=asset_cfg,
+            sensor_cfg=sensor_cfg,
+            x_range=x_range,
+            y_range=y_range,
+        )
+    else:
+        pen_stair = pen_flat
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
     eff_up, eff_down = _stairs_ascent_descent_masks(env, command_name=command_name, sensor_cfg=sensor_cfg)
-    scaled = torch.where(eff_up, penalty * float(stair_up_scale), penalty)
-    scaled = torch.where(eff_down, penalty * float(stair_down_scale), scaled)
+    scaled = torch.where(eff_up, pen_stair * float(stair_up_scale), pen_flat)
+    scaled = torch.where(eff_down, pen_stair * float(stair_down_scale), scaled)
     return torch.where(in_climb_zone, torch.zeros_like(scaled), scaled)
 
 
@@ -574,13 +642,15 @@ def compute_flat_or_summit_feet_air_time(
     cmd_speed,
     upright_scale,
     active_mask,
-    threshold_s: float = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
-    max_air_time_s: float = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
+    threshold_s: float | torch.Tensor = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
+    max_air_time_s: float | torch.Tensor = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
     min_cmd_mps: float = 0.15,
 ):
-    """Pure tensor helper: clamped feet air-time reward on flat/approach/summit to drive long 2.2-2.6 Hz strides."""
-    clamped_air = torch.clamp(last_air_time, min=0.0, max=float(max_air_time_s))
-    reward = torch.sum((clamped_air - float(threshold_s)) * first_contact.to(clamped_air.dtype), dim=1)
+    """Pure tensor helper: clamped feet air-time reward (supports per-env flat vs stair threshold/max)."""
+    thresh = threshold_s.unsqueeze(-1) if isinstance(threshold_s, torch.Tensor) else float(threshold_s)
+    max_at = max_air_time_s.unsqueeze(-1) if isinstance(max_air_time_s, torch.Tensor) else float(max_air_time_s)
+    clamped_air = torch.minimum(torch.clamp(last_air_time, min=0.0), torch.as_tensor(max_at, dtype=last_air_time.dtype, device=last_air_time.device))
+    reward = torch.sum((clamped_air - thresh) * first_contact.to(clamped_air.dtype), dim=1)
     active = active_mask & (cmd_speed > float(min_cmd_mps))
     return torch.where(active, reward * upright_scale, torch.zeros_like(reward))
 
@@ -593,9 +663,12 @@ def flat_or_summit_feet_air_time(
     height_sensor_cfg=None,
     threshold_s: float = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
     max_air_time_s: float = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
+    stair_threshold_s: float = CLIMB_STAIRS_FEET_AIR_TIME_THRESHOLD_S,
+    stair_max_air_time_s: float = CLIMB_STAIRS_FEET_AIR_TIME_MAX_S,
     stairs_down_scale: float = CLIMB_STAIRS_DOWN_FEET_AIR_TIME_SCALE,
+    stairs_up_scale: float = CLIMB_STAIRS_UP_FEET_AIR_TIME_SCALE,
 ) -> torch.Tensor:
-    """Reward crisp long-stride diagonal trotting on flat/summit & gently on downhill stairs_down; 0 on walls & uphill stairs."""
+    """Long-stride air-time (0.20-0.28s) on flat/summit & brisk stair cadence (0.12-0.22s) on stairs; 0 on walls."""
     sensor = env.scene[sensor_cfg.name]
     first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids]
     last_air_time = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
@@ -606,17 +679,23 @@ def flat_or_summit_feet_air_time(
     upright_scale = torch.clamp(-gravity_b[:, 2], min=0.0, max=0.7) / 0.7
     in_climb = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=height_sensor_cfg)
     eff_up, eff_down = _stairs_ascent_descent_masks(env, command_name=command_name, sensor_cfg=height_sensor_cfg)
-    active_mask = (~in_climb) & (~eff_up)
+    on_stairs = eff_up | eff_down
+    thresh = torch.full((env.num_envs,), float(threshold_s), dtype=last_air_time.dtype, device=last_air_time.device)
+    max_at = torch.full((env.num_envs,), float(max_air_time_s), dtype=last_air_time.dtype, device=last_air_time.device)
+    thresh = torch.where(on_stairs, torch.full_like(thresh, float(stair_threshold_s)), thresh)
+    max_at = torch.where(on_stairs, torch.full_like(max_at, float(stair_max_air_time_s)), max_at)
+    active_mask = ~in_climb
     rew = compute_flat_or_summit_feet_air_time(
         first_contact=first_contact,
         last_air_time=last_air_time,
         cmd_speed=cmd_speed,
         upright_scale=upright_scale,
         active_mask=active_mask,
-        threshold_s=threshold_s,
-        max_air_time_s=max_air_time_s,
+        threshold_s=thresh,
+        max_air_time_s=max_at,
     )
-    return torch.where(eff_down, rew * float(stairs_down_scale), rew)
+    rew = torch.where(eff_down, rew * float(stairs_down_scale), rew)
+    return torch.where(eff_up, rew * float(stairs_up_scale), rew)
 
 
 def compute_trot_gait_sync(
@@ -625,26 +704,27 @@ def compute_trot_gait_sync(
     cmd_speed,
     upright_scale,
     active_mask,
-    std: float = CLIMB_TROT_GAIT_SYNC_STD,
+    std: float | torch.Tensor = CLIMB_TROT_GAIT_SYNC_STD,
     max_err_s: float = CLIMB_TROT_GAIT_SYNC_MAX_ERR_S,
     min_cmd_mps: float = 0.15,
 ):
-    """Pure tensor helper: NVIDIA IsaacLab Spot-style diagonal trot timing reward (sync FR/RL & FL/RR, async adjacent).
+    """Pure tensor helper: sharpened Spot-style diagonal trot timing reward (sync FR/RL & FL/RR, async adjacent).
 
     Columns must follow ``FOOT_BODIES`` order ``[FR=0, FL=1, RR=2, RL=3]``. Strictly sagittal-mirror invariant.
+    Supports scalar or per-env tensor ``std`` (e.g. 0.030 flat vs 0.045 on 20 cm stairs).
     """
     max_err_sq = float(max_err_s) ** 2
-    std_f = float(std)
+    std_t = std if isinstance(std, torch.Tensor) else float(std)
 
     def _sync(a: int, b: int):
         se_a = torch.clamp(torch.square(current_air_time[:, a] - current_air_time[:, b]), max=max_err_sq)
         se_c = torch.clamp(torch.square(current_contact_time[:, a] - current_contact_time[:, b]), max=max_err_sq)
-        return torch.exp(-(se_a + se_c) / std_f)
+        return torch.exp(-(se_a + se_c) / std_t)
 
     def _async(a: int, b: int):
         se_0 = torch.clamp(torch.square(current_air_time[:, a] - current_contact_time[:, b]), max=max_err_sq)
         se_1 = torch.clamp(torch.square(current_contact_time[:, a] - current_air_time[:, b]), max=max_err_sq)
-        return torch.exp(-(se_0 + se_1) / std_f)
+        return torch.exp(-(se_0 + se_1) / std_t)
 
     sync_r = _sync(0, 3) * _sync(1, 2)
     async_r = _async(0, 1) * _async(2, 3) * _async(0, 2) * _async(1, 3)
@@ -660,10 +740,12 @@ def flat_or_stairs_down_trot_gait_reward(
     asset_cfg=None,
     height_sensor_cfg=None,
     std: float = CLIMB_TROT_GAIT_SYNC_STD,
+    stair_std: float = CLIMB_STAIRS_TROT_GAIT_SYNC_STD,
     max_err_s: float = CLIMB_TROT_GAIT_SYNC_MAX_ERR_S,
     stairs_down_scale: float = CLIMB_STAIRS_DOWN_TROT_GAIT_SCALE,
+    stairs_up_scale: float = CLIMB_STAIRS_UP_TROT_GAIT_SCALE,
 ) -> torch.Tensor:
-    """Enforce rhythmic diagonal trot timing on flat, summit, AND downhill stairs_down; 0 on walls & uphill stairs."""
+    """Enforce sharp rhythmic diagonal trot across flat, summit, stairs_down (1.5x), AND stairs_up (0.8x); 0 on walls."""
     sensor = env.scene[sensor_cfg.name]
     cur_air = tensor(sensor.data.current_air_time)[:, sensor_cfg.body_ids]
     cur_con = tensor(sensor.data.current_contact_time)[:, sensor_cfg.body_ids]
@@ -674,17 +756,54 @@ def flat_or_stairs_down_trot_gait_reward(
     upright_scale = torch.clamp(-gravity_b[:, 2], min=0.0, max=0.7) / 0.7
     in_climb = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=height_sensor_cfg)
     eff_up, eff_down = _stairs_ascent_descent_masks(env, command_name=command_name, sensor_cfg=height_sensor_cfg)
-    active_mask = (~in_climb) & (~eff_up)
+    on_stairs = eff_up | eff_down
+    std_vec = torch.full((env.num_envs,), float(std), dtype=cur_air.dtype, device=cur_air.device)
+    std_vec = torch.where(on_stairs, torch.full_like(std_vec, float(stair_std)), std_vec)
     rew = compute_trot_gait_sync(
         current_air_time=cur_air,
         current_contact_time=cur_con,
         cmd_speed=cmd_speed,
         upright_scale=upright_scale,
-        active_mask=active_mask,
-        std=std,
+        active_mask=~in_climb,
+        std=std_vec,
         max_err_s=max_err_s,
     )
-    return torch.where(eff_down, rew * float(stairs_down_scale), rew)
+    rew = torch.where(eff_down, rew * float(stairs_down_scale), rew)
+    return torch.where(eff_up, rew * float(stairs_up_scale), rew)
+
+
+def compute_climb_aware_feet_stumble(
+    foot_forces_w_hist,
+    active_mask,
+    force_ratio: float = CLIMB_STAIR_FEET_STUMBLE_FORCE_RATIO,
+    min_xy_force: float = CLIMB_STAIR_FEET_STUMBLE_MIN_XY_N,
+):
+    """Pure tensor helper: count feet striking vertical stair risers (|F_xy| > ratio*|F_z| & > min_xy), 0 on climb walls."""
+    f_xy = torch.linalg.vector_norm(foot_forces_w_hist[..., :2], dim=-1).max(dim=1).values
+    f_z = torch.abs(foot_forces_w_hist[..., 2]).max(dim=1).values
+    stumble = (f_xy > float(force_ratio) * f_z) & (f_xy > float(min_xy_force))
+    count = torch.sum(stumble.to(f_xy.dtype), dim=1)
+    return torch.where(active_mask, count, torch.zeros_like(count))
+
+
+def climb_aware_feet_stumble(
+    env,
+    sensor_cfg,
+    asset_cfg=None,
+    height_sensor_cfg=None,
+    force_ratio: float = CLIMB_STAIR_FEET_STUMBLE_FORCE_RATIO,
+    min_xy_force: float = CLIMB_STAIR_FEET_STUMBLE_MIN_XY_N,
+) -> torch.Tensor:
+    """Penalize horizontal foot strikes against stair risers (fwd & rev) while staying strictly 0 in vertical wall climb zone."""
+    sensor = env.scene[sensor_cfg.name]
+    forces = tensor(sensor.data.net_forces_w_history)[:, :, sensor_cfg.body_ids, :]
+    in_climb = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=height_sensor_cfg)
+    return compute_climb_aware_feet_stumble(
+        foot_forces_w_hist=forces,
+        active_mask=~in_climb,
+        force_ratio=force_ratio,
+        min_xy_force=min_xy_force,
+    )
 
 
 def compute_flat_or_summit_foot_impact_l2(
@@ -1005,8 +1124,10 @@ def compute_stairs_down_airborne_hop(
     both_front_weight: float = CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT,
     both_rear_weight: float = CLIMB_STAIRS_DOWN_BOTH_REAR_AIR_WEIGHT,
     min_cmd_mps: float = 0.10,
+    is_stairs_up=None,
+    stairs_up_scale: float = 0.0,
 ):
-    """Pure tensor helper: penalize paired rabbit-bounding & full airborne drops during stairs_down descent."""
+    """Pure tensor helper: penalize paired rabbit-bounding & airborne drops on stairs (1.0x down, optional gentle scale up)."""
     on_ground = foot_contact_forces_norm > float(contact_threshold_n)
     dtype = foot_contact_forces_norm.dtype
     flight0 = (~on_ground.any(dim=1)).to(dtype)
@@ -1017,8 +1138,14 @@ def compute_stairs_down_airborne_hop(
         + float(both_front_weight) * both_front_air
         + float(both_rear_weight) * both_rear_air
     )
-    active = is_stairs_down & (~is_uphill) & (cmd_speed > float(min_cmd_mps))
-    return torch.where(active, pen, torch.zeros_like(pen))
+    moving = cmd_speed > float(min_cmd_mps)
+    active_down = is_stairs_down & (~is_uphill) & moving
+    scale = torch.where(active_down, torch.ones_like(pen), torch.zeros_like(pen))
+    if float(stairs_up_scale) > 0.0:
+        eff_up = (is_stairs_down & is_uphill) if is_stairs_up is None else (is_stairs_up | (is_stairs_down & is_uphill))
+        active_up = eff_up & (~active_down) & moving
+        scale = torch.where(active_up, torch.full_like(scale, float(stairs_up_scale)), scale)
+    return pen * scale
 
 
 def stairs_down_airborne_hop_penalty(
@@ -1031,25 +1158,28 @@ def stairs_down_airborne_hop_penalty(
     both_front_weight: float = CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT,
     both_rear_weight: float = CLIMB_STAIRS_DOWN_BOTH_REAR_AIR_WEIGHT,
     uphill_delta_m: float = CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
+    stairs_up_scale: float = CLIMB_STAIRS_UP_AIRBORNE_HOP_SCALE,
 ) -> torch.Tensor:
-    """Eliminate paired left-right hopping down stairs_down by enforcing grounded alternating steps."""
+    """Eliminate paired left-right hopping on stairs_down (1.0x) and gently curb double-leg hopping on stairs_up (0.35x)."""
     sensor = env.scene[sensor_cfg.name]
     forces = tensor(sensor.data.net_forces_w_history)[:, :, sensor_cfg.body_ids, :]
     foot_forces_norm = torch.linalg.vector_norm(forces, dim=-1).max(dim=1).values
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
-    is_uphill = _is_commanded_uphill(
+    eff_up, eff_down = _stairs_ascent_descent_masks(
         env, command_name=command_name, sensor_cfg=height_sensor_cfg, uphill_delta_m=uphill_delta_m
     )
     return compute_stairs_down_airborne_hop(
         foot_contact_forces_norm=foot_forces_norm,
-        is_stairs_down=env_is_stairs_down(env),
-        is_uphill=is_uphill,
+        is_stairs_down=eff_down,
+        is_uphill=torch.zeros_like(eff_down),
         cmd_speed=cmd_speed,
         contact_threshold_n=contact_threshold_n,
         flight0_weight=flight0_weight,
         both_front_weight=both_front_weight,
         both_rear_weight=both_rear_weight,
+        is_stairs_up=eff_up,
+        stairs_up_scale=stairs_up_scale,
     )
 
 
@@ -1186,6 +1316,7 @@ def stair_stall_penalty(
 
 __all__ = [
     "body_roll_l2",
+    "climb_aware_feet_stumble",
     "climb_aware_undesired_contacts",
     "climb_front_leg_sync_l2",
     "climb_height_progress",
@@ -1197,6 +1328,7 @@ __all__ = [
     "compute_absolute_height_progress",
     "compute_active_climb_zone",
     "compute_anti_dodge_lin_vel_exp",
+    "compute_climb_aware_feet_stumble",
     "compute_climb_front_leg_sync_l2",
     "compute_climb_joint_vel_excess_l2",
     "compute_climb_lateral_dodge_l2",
@@ -1212,6 +1344,7 @@ __all__ = [
     "compute_stair_stall",
     "compute_stairs_down_airborne_hop",
     "compute_stairs_down_lin_vel_z_l2",
+    "compute_stairs_pitch_l2",
     "compute_summit_success_pulse",
     "compute_trot_gait_sync",
     "env_is_heading_locked",
@@ -1232,5 +1365,6 @@ __all__ = [
     "stair_stall_penalty",
     "stairs_down_airborne_hop_penalty",
     "stairs_down_lin_vel_z_l2",
+    "stairs_pitch_l2",
     "track_lin_vel_xy_anti_dodge",
 ]
