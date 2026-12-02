@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.10 Route A: natural trot/leg posture, alternating stairs_down, 20-25cm stairs_up & bidirectional stair reverse."""
+"""Pure-Python constants for v5.11 Route A: tall proud long-stride trot, pair-mean leg posture, full-ascent L1+L2 anti-bounce & uphill-aware stairs."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -12,9 +12,11 @@ CLIMB_STRAIGHT_COMMAND_PROB = 0.40
 CLIMB_NUM_ROWS = 25
 CLIMB_NUM_COLS = 16
 CLIMB_HEIGHT_RANGE_M = (0.10, 0.70)
+# Proud athletic flat/summit target height (+2 cm over 0.300 m -> ~38 cm hip height, ~108 deg knee):
+# eliminates crouched posture while lifting rear knees cleanly above 20 cm stair risers for reverse climbing.
+CLIMB_BASE_HEIGHT_TARGET_M = 0.320
 # Route A concurrent training: keep 50% visual Teacher + 50% blind Student while enabling direct
-# PPO gradients on student_moe_encoder anchored by 0.12x latent distillation so blind Student learns
-# crisp zero-bounce tactile wall ascent without excessive Teacher-latent drag.
+# PPO gradients on student_moe_encoder anchored by 0.12x latent distillation.
 CLIMB_TEACHER_ENV_RATIO = 0.5
 CLIMB_STUDENT_PPO_GRAD = True
 CLIMB_STUDENT_LATENT_LOSS_COEF = 0.12
@@ -79,7 +81,7 @@ CLIMB_ZERO_COMMAND_CURRICULUM = {
     "end_value": 0.10,
 }
 
-# v5.10 blind-climb guidance + natural dog-leg trot + smooth alternating stairs recipe:
+# v5.11 proud long-stride trot + full-ascent L1+L2 anti-bounce + bidirectional stair recipe:
 CLIMB_TRACK_LIN_WEIGHT = 2.0
 CLIMB_TRACK_YAW_WEIGHT = 1.0
 CLIMB_HEIGHT_PROGRESS_WEIGHT = 1.5
@@ -96,40 +98,43 @@ CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT = 0.80
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.12
-# Forward-asymmetric active wall-climb zone aligned with Teacher's +0.80 m forward scan horizon:
-# allows Teacher to pre-pitch/pre-lift on approaching walls while preventing rear walls (-0.80 m)
-# from falsely unlocking flat-approach posture locks for blind Student.
+# Forward-asymmetric active wall-climb zone aligned with Teacher's +0.80 m forward scan horizon.
 CLIMB_ACTIVE_ZONE_SCAN_X_M = 0.80
 CLIMB_ACTIVE_ZONE_SCAN_REAR_X_M = 0.30
 CLIMB_ACTIVE_ZONE_SCAN_Y_M = 0.35
 CLIMB_ACTIVE_ZONE_SPAN_M = 0.08
 CLIMB_ACTIVE_ZONE_DZ_M = 0.08
 CLIMB_BODY_ROLL_WEIGHT = -2.0
-# Tightened level-torso guardrail on flat/approach/summit (-4.0) eliminates -2.9 deg nose-up / rear-squat bias.
+# Strict level-torso guardrail on flat/approach/summit (-4.0) keeps torso level (0 deg) without rear hunching.
 CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT = -4.0
 CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT = -10.0
-# Differentiated stair scaling: stairs_up softens base_height (0.30x) & feet_regulation (0.20x) for 20-25 cm risers;
-# stairs_down stays firmer (0.70x / 0.60x) to prevent rabbit-bounding drops off descending steps.
+# Differentiated stair scaling: ascending stairs (stairs_up OR uphill reverse on stairs_down) soften
+# base_height (0.30x) & feet_regulation (0.20x); downhill stairs_down stays firmer (0.70x / 0.60x).
 CLIMB_STAIRS_BASE_HEIGHT_SCALE = 0.30
 CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE = 0.70
-CLIMB_FEET_REGULATION_WEIGHT = -0.25
+CLIMB_FEET_REGULATION_WEIGHT = -0.15
 CLIMB_STAIRS_FEET_REGULATION_SCALE = 0.20
 CLIMB_STAIRS_DOWN_FEET_REGULATION_SCALE = 0.60
-# Quadratic non-climb posture locks (active on flat, approach floor, and summit; off in active wall zone):
-# Tight 0.22 rad deadband + -0.55 joint_l2 eliminate static front-forward/rear-squat wall-pre-cocking while
-# leaving natural +/-0.16 rad diagonal trot swing free; scaled to 0.15x on stairs so high stair steps stay unimpeded.
+# Non-climb posture locks designed to preserve LONG ATHLETIC STRIDES (2.2-2.6 Hz, 32-36 cm/stride):
+# - Pair-mean posture lock (-1.5) is IDENTICALLY 0.0 for any symmetric alternating diagonal trot stride
+#   while heavily penalizing front/rear static skew, hunched rear calves, and paired rabbit-bounding.
+# - Per-joint L2 dropped to -0.05 & deadband widened to 0.42 rad so full +/-0.38 rad swings are free.
 CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT = -2.5
-CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD = 0.22
+CLIMB_FLAT_OR_SUMMIT_PAIR_MEAN_POSTURE_WEIGHT = -1.5
+CLIMB_STAIRS_UP_PAIR_MEAN_SCALE = 0.15
+CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE = 0.50
+CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD = 0.42
 CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD = 0.65
 CLIMB_STAIRS_DOWN_JOINT_EXCESS_DEADBAND_RAD = 0.45
 CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT = -1.5
-CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT = -0.55
+CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT = -0.05
 CLIMB_STAIRS_JOINT_L2_SCALE = 0.15
-# Gentle clamped feet_air_time strictly on flat/approach/summit (0.0 on walls & stairs):
-# discourages manic 4.4 Hz short-stride shuffling and encourages natural 2.5-3.2 Hz diagonal trotting.
-CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_WEIGHT = 0.40
-CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S = 0.20
-CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S = 0.35
+# Strong clamped feet_air_time strictly on flat/approach/summit (0.0 on walls & stairs):
+# directly penalizes frantic 3.85 Hz short-stride shuffling (air~0.13s -> -0.06/step) and rewards
+# relaxed athletic 2.2-2.6 Hz trotting (air~0.26-0.30s -> positive bonus, clamped at 0.42s).
+CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_WEIGHT = 1.50
+CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S = 0.26
+CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S = 0.42
 CLIMB_ANG_VEL_XY_WEIGHT = -0.04
 CLIMB_JOINT_TORQUE_WEIGHT = -4.0e-5
 CLIMB_JOINT_ACC_WEIGHT = -2.0e-7
@@ -141,7 +146,7 @@ CLIMB_FEET_SLIDE_WEIGHT = -0.15
 CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 15.0
 CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 60.0
 CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.25
-# Balanced stair shin clearance (30 N / 0.45x): curbs 14.7% shin banging while allowing clean 20-25 cm step-ups.
+# Balanced stair shin clearance (30 N / 0.45x): keeps shin hits low while allowing clean 20-25 cm step-ups.
 CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N = 30.0
 CLIMB_LEG_STAIRS_CONTACT_SCALE = 0.45
 CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.35
@@ -149,32 +154,29 @@ CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
 CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 50.0
 CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.45
 CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
+# Full-climb-zone L1+L2 anti-bounce: removes v5.10's dz < 0.15 m cutoff loophole (where robots reared to
+# +18 cm and then kicked backward -0.40..-0.64 m/s unpenalized) and adds L1 term so even -0.20 m/s hurts.
 CLIMB_REBOUND_DEADBAND_MPS = 0.05
+CLIMB_REBOUND_L1_WEIGHT = 1.0
+CLIMB_REBOUND_L2_WEIGHT = 2.0
 CLIMB_REBOUND_WEIGHT = -1.8
-# Boost anti-rebound to 4.5x (-8.1 effective) right at the wall base before lifting (dz < 0.15 m)
-# so blind Student absorbs impact in place instead of bouncing back -0.5..-0.7 m/s to run up.
-CLIMB_WALL_BASE_REBOUND_SCALE = 4.5
-CLIMB_WALL_BASE_REBOUND_MAX_DZ_M = 0.15
+CLIMB_ACTIVE_ZONE_REBOUND_SCALE = 5.0
 CLIMB_LATERAL_DODGE_DEADBAND_MPS = 0.15
 CLIMB_LATERAL_DODGE_WEIGHT = -1.2
 CLIMB_WALL_STALL_MIN_DZ_M = 0.10
 CLIMB_WALL_STALL_MIN_VX_MPS = 0.25
-CLIMB_WALL_STALL_WEIGHT = -1.0
-# Active stair stall penalty on stairs_up & stairs_down: breaks the safe-freeze local minimum when
-# commanded -0.70 reverse uphill or +0.85 forward on 20-25 cm stairs (strictly 0.0 on zero command).
+# Gentle wall-stall (-0.5) prevents pressuring the robot to kick backward for a running leap.
+CLIMB_WALL_STALL_WEIGHT = -0.5
+# Strong active stair stall penalty (-2.0) on stairs_up & stairs_down breaks -0.70 reverse stair freeze.
 CLIMB_STAIR_STALL_MIN_VX_MPS = 0.25
-CLIMB_STAIR_STALL_WEIGHT = -1.2
+CLIMB_STAIR_STALL_WEIGHT = -2.0
 # Active-ascent-only anti-flail constraints:
-# - Front-leg bilateral sync activates ONLY once actively lifting up a wall (dz >= 0.06 m), NEVER on flat
-#   approach floor or stairs_down (eliminating flat trot phase decay and stairs_down bounding contamination).
-# - Joint-velocity deadband widened to 9.0 rad/s to curb 14-20 rad/s air-whipping without throttling crisp lifts.
 CLIMB_FRONT_SYNC_MIN_DZ_M = 0.06
 CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.25
 CLIMB_FRONT_SYNC_WEIGHT = -1.2
 CLIMB_JOINT_VEL_DEADBAND_RAD_S = 9.0
 CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.025
-# Descent-only stairs_down smoothness & anti-bounding guards (strictly 0.0 on flat, summit, walls, stairs_up,
-# AND automatically exempt when commanded uphill such as reversing back up stairs_down):
+# Descent-only stairs_down smoothness & anti-bounding guards (automatically exempt when commanded uphill):
 CLIMB_STAIRS_DOWN_VZ_WEIGHT = -1.2
 CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS = 0.10
 CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS = 0.55
@@ -188,9 +190,6 @@ CLIMB_HIP_POS_WEIGHT = -0.10
 CLIMB_JOINT_POS_WEIGHT = -0.015
 
 # Curriculum promotion/demotion thresholds:
-# - High-platform walls promote at 85% H, demote on flip or < 25% H.
-# - 11 m stair tiles promote at 3.6 m (~10 consecutive steps from 0.75 m spawn pad) instead of 5.5 m outer edge,
-#   preventing stairs_up starvation at L13 (16 cm) and keeping 20-25 cm stairs densely populated.
 CLIMB_PROMOTE_HEIGHT_RATIO = 0.85
 CLIMB_DEMOTE_HEIGHT_RATIO = 0.25
 CLIMB_STAIRS_PROMOTE_DISTANCE_M = 3.6
