@@ -38,11 +38,15 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
     CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
     CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_SCALE_N,
+    CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_THRESHOLD_N,
+    CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_LIN_VEL_Z_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_PAIR_MEAN_POSTURE_WEIGHT,
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
@@ -113,7 +117,9 @@ from lope_rl_lab.tasks.climb.mdp.rewards import (
     flat_or_summit_base_height_l2,
     flat_or_summit_feet_air_time,
     flat_or_summit_feet_regulation,
+    flat_or_summit_foot_impact_l2,
     flat_or_summit_joint_deviation_l2,
+    flat_or_summit_lin_vel_z_l2,
     flat_or_summit_orientation_l2,
     flat_or_summit_pair_mean_posture_l2,
     on_summit_clean,
@@ -222,6 +228,11 @@ class ClimbRewardsCfg:
             "command_name": "base_velocity",
         },
     )
+    flat_or_summit_lin_vel_z_l2 = RewardTermCfg(
+        func=flat_or_summit_lin_vel_z_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_LIN_VEL_Z_WEIGHT,
+        params={"asset_cfg": ROBOT},
+    )
     ang_vel_xy_l2 = RewardTermCfg(
         func=go2_rewards.ang_vel_xy_l2,
         weight=CLIMB_ANG_VEL_XY_WEIGHT,
@@ -279,6 +290,16 @@ class ClimbRewardsCfg:
             "asset_cfg": ROBOT,
             "threshold_s": CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
             "max_air_time_s": CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
+        },
+    )
+    flat_or_summit_foot_impact_l2 = RewardTermCfg(
+        func=flat_or_summit_foot_impact_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_WEIGHT,
+        params={
+            "sensor_cfg": FOOT_CONTACTS,
+            "asset_cfg": ROBOT,
+            "threshold_n": CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_THRESHOLD_N,
+            "scale_n": CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_SCALE_N,
         },
     )
     feet_slide = RewardTermCfg(
@@ -485,7 +506,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p11_routeA_long_stride_full_antibounce_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p12_pure_blind_zero_rebound_light_trot_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

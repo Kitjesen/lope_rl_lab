@@ -1,4 +1,4 @@
-"""Blind-climb guidance, proud long-stride pair-mean posture locks, full-ascent L1+L2 anti-bounce & bidirectional stairs."""
+"""Pure-blind asymmetric climb guidance, zero-rebound summit gating, light springy trot & bidirectional stairs."""
 from __future__ import annotations
 
 import torch
@@ -17,6 +17,8 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_BASE_HEIGHT_TARGET_M,
     CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
     CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
+    CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_SCALE_N,
+    CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_THRESHOLD_N,
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
     CLIMB_FRONT_SYNC_MIN_DZ_M,
     CLIMB_HEIGHT_PROGRESS_REF_M,
@@ -46,6 +48,9 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_UP_PAIR_MEAN_SCALE,
     CLIMB_SUMMIT_CLEARANCE_M,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
+    CLIMB_SUMMIT_RECOIL_DECAY_M,
+    CLIMB_SUMMIT_RECOIL_MIN_SCALE,
+    CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
     CLIMB_WALL_STALL_MIN_DZ_M,
     CLIMB_WALL_STALL_MIN_VX_MPS,
@@ -366,17 +371,27 @@ def compute_summit_success_pulse(
     already_reached,
     clearance_m: float = CLIMB_SUMMIT_CLEARANCE_M,
     min_upright: float = CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
+    wall_recoil_m=None,
+    recoil_decay_m: float = CLIMB_SUMMIT_RECOIL_DECAY_M,
+    recoil_min_scale: float = CLIMB_SUMMIT_RECOIL_MIN_SCALE,
 ):
-    """Pure tensor helper: one-time milestone pulse on first upright summit completion per episode."""
+    """Pure tensor helper: one-time milestone pulse on first upright summit completion, discounted by wall step-back."""
     upright = (-gravity_b[:, 2]) >= float(min_upright)
     on_summit_now = is_climb & upright & (root_z >= origin_z + target_h + float(clearance_m))
     just_reached = on_summit_now & (~already_reached)
     updated_reached = already_reached | on_summit_now
-    return just_reached.float(), updated_reached
+    pulse = just_reached.float()
+    if wall_recoil_m is not None and float(recoil_decay_m) > 0.0:
+        clean_scale = torch.clamp(
+            torch.exp(-torch.clamp(wall_recoil_m, min=0.0) / float(recoil_decay_m)),
+            min=float(recoil_min_scale),
+        )
+        pulse = pulse * clean_scale
+    return pulse, updated_reached
 
 
 def climb_summit_success(env, command_name: str = "base_velocity") -> torch.Tensor:
-    """One-time upright summit completion reward (fires at most once per episode)."""
+    """One-time upright summit completion reward discounted smoothly by accumulated wall-zone step-back distance."""
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
     robot = env.scene["robot"]
@@ -384,6 +399,13 @@ def climb_summit_success(env, command_name: str = "base_velocity") -> torch.Tens
     origin_z = env.scene.env_origins[:, 2]
     gravity_b = tensor(robot.data.projected_gravity_b)
     cmd = env.command_manager.get_term(command_name)
+    in_climb_zone = _active_climb_zone_mask(env)
+    cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
+    lin_vel_w = tensor(robot.data.root_lin_vel_w)
+    v_along, _, cmd_speed = _commanded_frame_speeds_w(lin_vel_w, cmd_xy, cmd.desired_yaw)
+    recoil_vel = torch.clamp(-v_along - float(CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS), min=0.0)
+    accum_mask = in_climb_zone & (~cmd.summit_reached) & (cmd_speed > 0.20)
+    cmd.wall_recoil_m.add_(torch.where(accum_mask, recoil_vel * float(env.step_dt), torch.zeros_like(recoil_vel)))
     pulse, updated = compute_summit_success_pulse(
         root_z=root_z,
         origin_z=origin_z,
@@ -391,6 +413,7 @@ def climb_summit_success(env, command_name: str = "base_velocity") -> torch.Tens
         is_climb=is_climb,
         gravity_b=gravity_b,
         already_reached=cmd.summit_reached,
+        wall_recoil_m=cmd.wall_recoil_m,
     )
     cmd.summit_reached.copy_(updated)
     return pulse
@@ -580,6 +603,48 @@ def flat_or_summit_feet_air_time(
         threshold_s=threshold_s,
         max_air_time_s=max_air_time_s,
     )
+
+
+def compute_flat_or_summit_foot_impact_l2(
+    foot_contact_forces_norm,
+    active_mask,
+    threshold_n: float = CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_THRESHOLD_N,
+    scale_n: float = CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_SCALE_N,
+):
+    """Pure tensor helper: quadratic excess foot-force penalty above soft-landing threshold (0 on walls & stairs)."""
+    excess = torch.clamp((foot_contact_forces_norm - float(threshold_n)) / float(scale_n), min=0.0)
+    pen = torch.sum(torch.square(excess), dim=1)
+    return torch.where(active_mask, pen, torch.zeros_like(pen))
+
+
+def flat_or_summit_foot_impact_l2(
+    env,
+    sensor_cfg,
+    asset_cfg=None,
+    threshold_n: float = CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_THRESHOLD_N,
+    scale_n: float = CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_SCALE_N,
+) -> torch.Tensor:
+    """Penalize heavy foot stomping (> 95 N) strictly on flat/approach/summit for a light cat-like trot."""
+    sensor = env.scene[sensor_cfg.name]
+    f_norm = torch.linalg.vector_norm(tensor(sensor.data.net_forces_w)[:, sensor_cfg.body_ids, :], dim=-1)
+    active_mask = (~_active_climb_zone_mask(env, asset_cfg=asset_cfg)) & (~env_is_stairs(env))
+    return compute_flat_or_summit_foot_impact_l2(
+        f_norm, active_mask, threshold_n=threshold_n, scale_n=scale_n
+    )
+
+
+def compute_flat_or_summit_lin_vel_z_l2(lin_vel_z, active_mask):
+    """Pure tensor helper: gentle vertical torso velocity penalty strictly on flat/approach/summit."""
+    pen = torch.square(lin_vel_z)
+    return torch.where(active_mask, pen, torch.zeros_like(pen))
+
+
+def flat_or_summit_lin_vel_z_l2(env, asset_cfg) -> torch.Tensor:
+    """Keep the torso gliding smoothly without vertical bobbing on flat/summit; strictly 0.0 on walls & stairs."""
+    robot = env.scene[asset_cfg.name]
+    lin_vel_z = tensor(robot.data.root_lin_vel_w)[:, 2]
+    active_mask = (~_active_climb_zone_mask(env, asset_cfg=asset_cfg)) & (~env_is_stairs(env))
+    return compute_flat_or_summit_lin_vel_z_l2(lin_vel_z, active_mask)
 
 
 def compute_pair_mean_posture_l2(tc_pair_dev):
@@ -1006,6 +1071,8 @@ __all__ = [
     "compute_commanded_uphill_mask",
     "compute_deadband_joint_deviation_l2",
     "compute_flat_or_summit_feet_air_time",
+    "compute_flat_or_summit_foot_impact_l2",
+    "compute_flat_or_summit_lin_vel_z_l2",
     "compute_on_summit_clean",
     "compute_pair_mean_posture_l2",
     "compute_stair_stall",
@@ -1020,7 +1087,9 @@ __all__ = [
     "flat_or_summit_base_height_l2",
     "flat_or_summit_feet_air_time",
     "flat_or_summit_feet_regulation",
+    "flat_or_summit_foot_impact_l2",
     "flat_or_summit_joint_deviation_l2",
+    "flat_or_summit_lin_vel_z_l2",
     "flat_or_summit_orientation_l2",
     "flat_or_summit_pair_mean_posture_l2",
     "on_summit_clean",
