@@ -1,62 +1,55 @@
-"""Pure-Python constants for v5.14 pure-blind PPO: level-torso rhythmic trot on 20 cm stairs (fwd & rev) + silky 70 cm climb."""
+"""Pure-Python constants for v5.15 pure-blind 1.00 m high-platform climbing specialist (10 cm -> 100 cm)."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
 
 CLIMB_EPISODE_LENGTH_S = 20.0
-# 6.0 s resampling covers full high-platform climbs (3.5-4.8 s) while triggering frequent mid-staircase stop/reverse transitions.
-CLIMB_RESAMPLING_TIME_S = 6.0
+# 10.0 s straight-ahead window gives uninterrupted approach + multi-push 1.00 m climb + summit cruise.
+CLIMB_RESAMPLING_TIME_S = 10.0
 # Fraction of moving commands (|vx| > 0.20 m/s) snapped to pure straight drive (vy=0, yaw=0),
-# keeping E[vy]=0 & E[yaw]=0 strictly symmetric while heavily covering straight-ahead climbs/stairs.
+# keeping E[vy]=0 & E[yaw]=0 strictly symmetric while heavily covering straight-ahead climbs.
 CLIMB_STRAIGHT_COMMAND_PROB = 0.40
-# Fine-grained 25-row height curriculum: 10 cm -> 70 cm in exact 2.5 cm increments.
-CLIMB_NUM_ROWS = 25
+# Fine-grained 37-row height curriculum: 10 cm -> 100 cm (1.00 m) in exact 2.5 cm increments.
+CLIMB_NUM_ROWS = 37
 CLIMB_NUM_COLS = 16
-CLIMB_HEIGHT_RANGE_M = (0.10, 0.70)
+CLIMB_HEIGHT_RANGE_M = (0.10, 1.00)
 # Proud athletic flat/summit target height (+2.5 cm over 0.300 m -> ~38.5 cm hip height),
-# paired with a 0.295 m stair target that preserves +3 cm extra downward leg reach on 20 cm stairs_down.
+# paired with a 0.295 m stair target if evaluated on stairs.
 CLIMB_BASE_HEIGHT_TARGET_M = 0.325
 CLIMB_STAIRS_BASE_HEIGHT_TARGET_M = 0.295
 # Pure-blind asymmetric PPO (100% blind Student envs, privileged height-scan + contact Critic):
-# warm-starting from a 100%-climbing v5.11 checkpoint removes the shared-Actor visual-Teacher
-# 35 cm run-up-leap bias that caused blind Student to step back 15-20 cm after wall contact,
-# while doubling blind Student sample throughput to all 16,384 envs.
+# warm-starting from v5.14 (100% 30-70 cm climb) with slightly lifted entropy (0.003) to discover
+# dynamic vertical launch / chest-pull-up maneuvers across 75-100 cm walls.
 CLIMB_TEACHER_ENV_RATIO = 0.0
 CLIMB_STUDENT_PPO_GRAD = True
 CLIMB_STUDENT_LATENT_LOSS_COEF = 0.0
-# Tempered entropy under single-segment pure_blind_ppo (surrogate weight 1.0x vs 2.0x in two-segment
-# Route A): 0.002 preserves the exact same entropy-to-surrogate ratio (std ~0.30-0.38, crisp light gait).
-CLIMB_ENTROPY_COEF = 0.002
+CLIMB_ENTROPY_COEF = 0.003
 
-# Allow clean sagittal rearing (~85 deg) with small bounce margin while rejecting flips/rolls.
-CLIMB_BAD_ORIENTATION_LIMIT_RAD = 1.85
+# Allow steep vertical wall rearing (~95-110 deg) during 85-100 cm dynamic launches while rejecting flips.
+CLIMB_BAD_ORIENTATION_LIMIT_RAD = 2.05
 
-# Centered 1.6 m x 1.0 m height scanner (still sees +0.80 m ahead for Teacher while measuring
-# true ground elevation directly under the robot belly on stairs_up, avoiding phantom upward bias).
+# Centered 1.6 m x 1.0 m height scanner for privileged Critic.
 CLIMB_HEIGHT_SCAN_OFFSET_X = 0.0
 
 CLIMB_TERRAIN = {
-    # 11 m x 11 m tiles give a wide 4.0-4.4 m summit landing deck around the 2.2-3.0 m pit so
-    # robots keep trotting briskly forward after summiting instead of braking to avoid edge drops.
+    # 11 m x 11 m tiles give a wide 3.3-4.2 m summit landing deck around the 2.6-4.4 m pit.
     "size": (11.0, 11.0),
     "border_width": 25.0,
     "num_rows": CLIMB_NUM_ROWS,
     "num_cols": CLIMB_NUM_COLS,
-    "max_init_terrain_level": 24,  # Uniform full-height init (10 -> 70 cm) so Teacher/Student practice 30-70 cm equally
+    # Uniform 10 -> 80 cm init (row 28 = 80 cm) warm-started from 100%-70cm v5.14 so envs promote
+    # smoothly in 2.5 cm increments from 70 -> 80 -> 90 -> 100 cm without cold-spawn shock on 1.00 m.
+    "max_init_terrain_level": 28,
     "height_range": CLIMB_HEIGHT_RANGE_M,
-    # Randomized 4-sided walled pit (2.6-4.4 m) inside 11 m x 11 m tiles:
-    # 0.5*2.6=1.30 m wall distance guarantees clean flat approach before the 0.80 m Teacher scan horizon
-    # while leaving 3.3-4.2 m summit landing decks on all 4 sides.
     "platform_width_range": (2.6, 4.4),
     "mid_tread_width": 0.70,
-    # Exact integer columns on num_cols=16:
-    # 3 box_ring_up (18.75%) + 2 stepped_high_platform (12.50%) = 31.25% high platforms (>5,100 parallel climbing envs)
-    # 4 stairs_up (25.00%) + 4 stairs_down (25.00%) = 50.00% balanced bidirectional GB stairs up/down
-    # 3 flat (18.75%) = bidirectional flat anchor
-    "box_ring_up_proportion": 0.1875,
-    "stepped_high_platform_proportion": 0.125,
-    "stairs_up_proportion": 0.25,
-    "stairs_down_proportion": 0.25,
+    # Dedicated high-platform specialist (num_cols=16, stairs split into separate locomotion skill):
+    # 9 box_ring_up (56.25% = 9,216 envs) + 4 stepped_high_platform (25.00% = 4,096 envs) = 81.25% high platforms
+    # 3 flat (18.75% = 3,072 envs) = light springy bidirectional flat trot anchor
+    "box_ring_up_proportion": 0.5625,
+    "stepped_high_platform_proportion": 0.25,
+    "stairs_up_proportion": 0.0,
+    "stairs_down_proportion": 0.0,
     "flat_proportion": 0.1875,
 }
 
@@ -99,12 +92,17 @@ CLIMB_STAIRS_PROGRESS_MAX_M = 2.0
 CLIMB_SUMMIT_HEIGHT_VEL_FLOOR = 0.20
 CLIMB_SUMMIT_SUCCESS_WEIGHT = 250.0
 CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT = 0.80
-# Zero-step-back summit gating: accumulate wall-zone backward recoil distance beyond a 0.12 m/s
-# rigid-body contact elasticity deadband; stepping back 15 cm slashes summit bonus to the 0.25 floor
-# (-3.75 reward lost) while keeping climbing strictly preferred over giving up.
+# Height-scaled summit jackpot: 1.0x at <=50 cm up to 1.6x (+400 effective) at 100 cm.
+CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE = 0.60
+# Height-aware recoil gating: crisp zero-step-back on <=70 cm walls (decay=0.04 m, floor=0.25),
+# relaxed on >70 cm tall walls (decay=0.25 m, floor=0.60) where blind robots physically need
+# 10-20 cm crouch-clearance to swing front legs upward in front of a 85-100 cm vertical face.
+CLIMB_TALL_WALL_THRESHOLD_M = 0.70
 CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS = 0.12
 CLIMB_SUMMIT_RECOIL_DECAY_M = 0.04
 CLIMB_SUMMIT_RECOIL_MIN_SCALE = 0.25
+CLIMB_TALL_WALL_RECOIL_DECAY_M = 0.25
+CLIMB_TALL_WALL_RECOIL_MIN_SCALE = 0.60
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.12
@@ -186,44 +184,44 @@ CLIMB_STAIR_FEET_STUMBLE_FORCE_RATIO = 3.5
 CLIMB_STAIR_FEET_STUMBLE_MIN_XY_N = 5.0
 CLIMB_STAIR_FEET_STUMBLE_WEIGHT = -0.45
 CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N = 15.0
-CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 60.0
-CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.25
-# Strong stair shin clearance (15 N / 2.0x -> -0.70 effective): eliminates 31.5% reverse-stair shin hooking
-# while keeping vertical climb walls completely relaxed at 60 N / 0.25x.
+CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N = 80.0
+CLIMB_LEG_ASCENT_CONTACT_SCALE = 0.15
+# Strong stair shin clearance (15 N / 2.0x -> -0.70 effective) if evaluated on stairs.
 CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N = 15.0
 CLIMB_LEG_STAIRS_CONTACT_SCALE = 2.0
 CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT = -0.35
 CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
-CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 50.0
-CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.45
+CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 80.0
+CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.20
 CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
-# Full-climb-zone 8.0x (-14.4 effective) L1+L2 anti-bounce: 0.08 m/s deadband forgives brief physical
-# wall impact elasticity while heavily punishing deliberate -0.25..-0.60 m/s back-stepping.
+# Height-aware anti-bounce: crisp 8.0x (-14.4, deadband=0.08 m/s) on <=70 cm walls,
+# relaxed 2.0x (deadband=0.25 m/s) on >70 cm walls to permit compact crouch-loading for 85-100 cm launches.
 CLIMB_REBOUND_DEADBAND_MPS = 0.08
+CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.25
 CLIMB_REBOUND_L1_WEIGHT = 1.0
 CLIMB_REBOUND_L2_WEIGHT = 2.0
 CLIMB_REBOUND_WEIGHT = -1.8
 CLIMB_ACTIVE_ZONE_REBOUND_SCALE = 8.0
+CLIMB_TALL_WALL_REBOUND_SCALE = 2.0
 CLIMB_LATERAL_DODGE_DEADBAND_MPS = 0.15
 CLIMB_LATERAL_DODGE_WEIGHT = -1.2
-# Full-ascent momentum continuity (eliminates the 0.36 s ledge-hanging pause at dz=+21..24 cm):
-# requires forward + 1.5*upward speed >= 0.30 m/s throughout the entire ascent up to target_h - 0.06 m.
+# Full-ascent momentum continuity (0.25 m/s threshold allows brief crouch-load on 90-100 cm walls while keeping climbs fluid).
 CLIMB_WALL_STALL_MIN_DZ_M = 0.10
 CLIMB_WALL_STALL_TOP_MARGIN_M = 0.06
-CLIMB_WALL_STALL_MIN_VX_MPS = 0.30
+CLIMB_WALL_STALL_MIN_VX_MPS = 0.25
 CLIMB_WALL_STALL_VZ_SCALE = 1.5
 CLIMB_WALL_STALL_WEIGHT = -1.0
-# Strong active stair stall penalty (-2.5) on stairs_up & stairs_down breaks mid-stair stop->reverse deadlock.
+# Strong active stair stall penalty (-2.5) if evaluated on stairs.
 CLIMB_STAIR_STALL_MIN_VX_MPS = 0.25
 CLIMB_STAIR_STALL_WEIGHT = -2.5
-# Active-ascent-only anti-flail constraints (both front & rear bilateral sync + tighter 7.5 rad/s vel cap):
-# eliminates rear-leg 16 rad/s air-whipping & 1.52 rad scissoring during wall pull-over.
+# Active-ascent anti-flail tuned for 1.00 m explosive launches: 12.0 rad/s deadband unlocks full RS02
+# calf/thigh impulse while blocking wild 18+ rad/s air-whipping; 0.40 rad sync deadband permits wall-kicks.
 CLIMB_FRONT_SYNC_MIN_DZ_M = 0.04
-CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.25
-CLIMB_REAR_SYNC_SCALE = 0.80
-CLIMB_FRONT_SYNC_WEIGHT = -1.5
-CLIMB_JOINT_VEL_DEADBAND_RAD_S = 7.5
-CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.06
+CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.40
+CLIMB_REAR_SYNC_SCALE = 0.50
+CLIMB_FRONT_SYNC_WEIGHT = -0.80
+CLIMB_JOINT_VEL_DEADBAND_RAD_S = 12.0
+CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.03
 # Stair vertical & anti-bounding guards:
 # - stairs_down vz down-deadband widened to 0.95 m/s so brisk 0.85 m/s descent (-0.61 m/s steady vz) isn't braked.
 # - airborne/paired-leg hop penalty stays 1.0x on stairs_down & gently 0.35x on stairs_up to stop double-leg hopping.

@@ -114,7 +114,13 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_UP_PITCH_DEADBAND_SIN,
     CLIMB_STAIRS_UP_PITCH_SCALE,
     CLIMB_STAIRS_UP_TROT_GAIT_SCALE,
+    CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
+    CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
+    CLIMB_TALL_WALL_REBOUND_SCALE,
+    CLIMB_TALL_WALL_RECOIL_DECAY_M,
+    CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+    CLIMB_TALL_WALL_THRESHOLD_M,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
     CLIMB_TRACK_YAW_WEIGHT,
@@ -224,7 +230,13 @@ class ClimbRewardsCfg:
     climb_summit_success = RewardTermCfg(
         func=climb_summit_success,
         weight=CLIMB_SUMMIT_SUCCESS_WEIGHT,
-        params={"command_name": "base_velocity"},
+        params={
+            "command_name": "base_velocity",
+            "height_bonus_slope": CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
+            "tall_wall_threshold_m": CLIMB_TALL_WALL_THRESHOLD_M,
+            "tall_recoil_decay_m": CLIMB_TALL_WALL_RECOIL_DECAY_M,
+            "tall_recoil_min_scale": CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+        },
     )
     on_summit_clean = RewardTermCfg(
         func=on_summit_clean,
@@ -411,7 +423,10 @@ class ClimbRewardsCfg:
             "command_name": "base_velocity",
             "asset_cfg": ROBOT,
             "deadband_mps": CLIMB_REBOUND_DEADBAND_MPS,
+            "tall_deadband_mps": CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
             "active_zone_scale": CLIMB_ACTIVE_ZONE_REBOUND_SCALE,
+            "tall_active_zone_scale": CLIMB_TALL_WALL_REBOUND_SCALE,
+            "tall_wall_threshold_m": CLIMB_TALL_WALL_THRESHOLD_M,
             "l1_weight": CLIMB_REBOUND_L1_WEIGHT,
             "l2_weight": CLIMB_REBOUND_L2_WEIGHT,
         },
@@ -585,7 +600,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p14_pure_blind_level_trot_stairs_bidir_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p15_pure_blind_specialist_10_100cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):

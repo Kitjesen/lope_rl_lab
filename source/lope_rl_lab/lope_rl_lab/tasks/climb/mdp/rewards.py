@@ -64,11 +64,17 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_UP_PITCH_SCALE,
     CLIMB_STAIRS_UP_TROT_GAIT_SCALE,
     CLIMB_SUMMIT_CLEARANCE_M,
+    CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_RECOIL_DECAY_M,
     CLIMB_SUMMIT_RECOIL_MIN_SCALE,
     CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
+    CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
+    CLIMB_TALL_WALL_REBOUND_SCALE,
+    CLIMB_TALL_WALL_RECOIL_DECAY_M,
+    CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+    CLIMB_TALL_WALL_THRESHOLD_M,
     CLIMB_TROT_GAIT_SYNC_MAX_ERR_S,
     CLIMB_TROT_GAIT_SYNC_STD,
     CLIMB_WALL_STALL_MIN_DZ_M,
@@ -393,28 +399,45 @@ def compute_summit_success_pulse(
     clearance_m: float = CLIMB_SUMMIT_CLEARANCE_M,
     min_upright: float = CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
     wall_recoil_m=None,
-    recoil_decay_m: float = CLIMB_SUMMIT_RECOIL_DECAY_M,
-    recoil_min_scale: float = CLIMB_SUMMIT_RECOIL_MIN_SCALE,
+    recoil_decay_m: float | torch.Tensor = CLIMB_SUMMIT_RECOIL_DECAY_M,
+    recoil_min_scale: float | torch.Tensor = CLIMB_SUMMIT_RECOIL_MIN_SCALE,
+    height_bonus_slope: float = 0.0,
 ):
-    """Pure tensor helper: one-time milestone pulse on first upright summit completion, discounted by wall step-back."""
+    """Pure tensor helper: one-time milestone pulse on first upright summit completion, discounted by wall step-back.
+
+    Supports scalar or per-env tensor ``recoil_decay_m`` & ``recoil_min_scale`` (crisp zero-recoil on <=70 cm,
+    relaxed crouch-clearance on 75-100 cm walls) and optional height-scaled summit jackpot.
+    """
     upright = (-gravity_b[:, 2]) >= float(min_upright)
     on_summit_now = is_climb & upright & (root_z >= origin_z + target_h + float(clearance_m))
     just_reached = on_summit_now & (~already_reached)
     updated_reached = already_reached | on_summit_now
     pulse = just_reached.float()
-    if wall_recoil_m is not None and float(recoil_decay_m) > 0.0:
-        clean_scale = torch.clamp(
-            torch.exp(-torch.clamp(wall_recoil_m, min=0.0) / float(recoil_decay_m)),
-            min=float(recoil_min_scale),
-        )
+    if float(height_bonus_slope) > 0.0:
+        height_scale = 1.0 + float(height_bonus_slope) * torch.clamp((target_h - 0.50) / 0.50, min=0.0)
+        pulse = pulse * height_scale
+    if wall_recoil_m is not None:
+        decay = recoil_decay_m if isinstance(recoil_decay_m, torch.Tensor) else torch.full_like(pulse, float(recoil_decay_m))
+        min_sc = recoil_min_scale if isinstance(recoil_min_scale, torch.Tensor) else torch.full_like(pulse, float(recoil_min_scale))
+        safe_decay = torch.clamp(decay, min=1.0e-6)
+        raw_scale = torch.exp(-torch.clamp(wall_recoil_m, min=0.0) / safe_decay)
+        clean_scale = torch.where(decay > 0.0, torch.maximum(raw_scale, min_sc), torch.ones_like(pulse))
         pulse = pulse * clean_scale
     return pulse, updated_reached
 
 
-def climb_summit_success(env, command_name: str = "base_velocity") -> torch.Tensor:
-    """One-time upright summit completion reward discounted smoothly by accumulated wall-zone step-back distance."""
+def climb_summit_success(
+    env,
+    command_name: str = "base_velocity",
+    height_bonus_slope: float = CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
+    tall_wall_threshold_m: float = CLIMB_TALL_WALL_THRESHOLD_M,
+    tall_recoil_decay_m: float = CLIMB_TALL_WALL_RECOIL_DECAY_M,
+    tall_recoil_min_scale: float = CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+) -> torch.Tensor:
+    """One-time upright summit completion reward scaled up for 75-100 cm walls with height-aware recoil gating."""
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
+    tall_wall = target_h > float(tall_wall_threshold_m)
     robot = env.scene["robot"]
     root_z = tensor(robot.data.root_pos_w)[:, 2]
     origin_z = env.scene.env_origins[:, 2]
@@ -427,6 +450,16 @@ def climb_summit_success(env, command_name: str = "base_velocity") -> torch.Tens
     recoil_vel = torch.clamp(-v_along - float(CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS), min=0.0)
     accum_mask = in_climb_zone & (~cmd.summit_reached) & (cmd_speed > 0.20)
     cmd.wall_recoil_m.add_(torch.where(accum_mask, recoil_vel * float(env.step_dt), torch.zeros_like(recoil_vel)))
+    decay_vec = torch.where(
+        tall_wall,
+        torch.full_like(target_h, float(tall_recoil_decay_m)),
+        torch.full_like(target_h, float(CLIMB_SUMMIT_RECOIL_DECAY_M)),
+    )
+    min_sc_vec = torch.where(
+        tall_wall,
+        torch.full_like(target_h, float(tall_recoil_min_scale)),
+        torch.full_like(target_h, float(CLIMB_SUMMIT_RECOIL_MIN_SCALE)),
+    )
     pulse, updated = compute_summit_success_pulse(
         root_z=root_z,
         origin_z=origin_z,
@@ -435,6 +468,9 @@ def climb_summit_success(env, command_name: str = "base_velocity") -> torch.Tens
         gravity_b=gravity_b,
         already_reached=cmd.summit_reached,
         wall_recoil_m=cmd.wall_recoil_m,
+        recoil_decay_m=decay_vec,
+        recoil_min_scale=min_sc_vec,
+        height_bonus_slope=height_bonus_slope,
     )
     cmd.summit_reached.copy_(updated)
     return pulse
@@ -959,21 +995,25 @@ def compute_climb_rebound_l2(
     cmd_xy,
     desired_yaw,
     in_climb_zone,
-    deadband_mps: float = CLIMB_REBOUND_DEADBAND_MPS,
+    deadband_mps: float | torch.Tensor = CLIMB_REBOUND_DEADBAND_MPS,
     min_cmd_mps: float = 0.20,
     wall_base_mask=None,
-    wall_base_scale: float = 1.0,
+    wall_base_scale: float | torch.Tensor = 1.0,
     l1_weight: float = CLIMB_REBOUND_L1_WEIGHT,
     l2_weight: float = CLIMB_REBOUND_L2_WEIGHT,
 ):
-    """Pure tensor helper: L1+L2 backward recoil penalty against commanded direction, boosted across entire wall ascent."""
+    """Pure tensor helper: L1+L2 backward recoil penalty against commanded direction, supporting height-aware deadband/scale."""
     v_along, _, cmd_speed = _commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
-    rebound = torch.clamp(-v_along - float(deadband_mps), min=0.0)
+    db = deadband_mps if isinstance(deadband_mps, torch.Tensor) else float(deadband_mps)
+    rebound = torch.clamp(-v_along - db, min=0.0)
     raw = float(l1_weight) * rebound + float(l2_weight) * torch.square(rebound)
     active = in_climb_zone & (cmd_speed > float(min_cmd_mps))
     pen = torch.where(active, raw, torch.zeros_like(rebound))
-    if wall_base_mask is not None and float(wall_base_scale) != 1.0:
-        pen = torch.where(wall_base_mask, pen * float(wall_base_scale), pen)
+    if wall_base_mask is not None:
+        if isinstance(wall_base_scale, torch.Tensor):
+            pen = torch.where(wall_base_mask, pen * wall_base_scale, pen)
+        elif float(wall_base_scale) != 1.0:
+            pen = torch.where(wall_base_mask, pen * float(wall_base_scale), pen)
     return pen
 
 
@@ -982,11 +1022,14 @@ def climb_rebound_penalty(
     command_name: str = "base_velocity",
     asset_cfg=None,
     deadband_mps: float = CLIMB_REBOUND_DEADBAND_MPS,
+    tall_deadband_mps: float = CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
     active_zone_scale: float = CLIMB_ACTIVE_ZONE_REBOUND_SCALE,
+    tall_active_zone_scale: float = CLIMB_TALL_WALL_REBOUND_SCALE,
+    tall_wall_threshold_m: float = CLIMB_TALL_WALL_THRESHOLD_M,
     l1_weight: float = CLIMB_REBOUND_L1_WEIGHT,
     l2_weight: float = CLIMB_REBOUND_L2_WEIGHT,
 ) -> torch.Tensor:
-    """Penalize reversing against command on climb/stairs tiles, boosted 5.0x throughout the entire active wall ascent."""
+    """Penalize reversing against command (8.0x @ 0.08 m/s on <=70 cm walls; 2.0x @ 0.25 m/s on 75-100 cm tall walls)."""
     robot_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[robot_name]
     cmd = env.command_manager.get_term(command_name)
@@ -994,14 +1037,26 @@ def climb_rebound_penalty(
     lin_vel_w = tensor(robot.data.root_lin_vel_w)
     heading_locked = env_is_heading_locked(env)
     active_climb_mask = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    target_h = env_target_climb_height(env)
+    tall_wall = target_h > float(tall_wall_threshold_m)
+    db_vec = torch.where(
+        tall_wall,
+        torch.full_like(target_h, float(tall_deadband_mps)),
+        torch.full_like(target_h, float(deadband_mps)),
+    )
+    sc_vec = torch.where(
+        tall_wall,
+        torch.full_like(target_h, float(tall_active_zone_scale)),
+        torch.full_like(target_h, float(active_zone_scale)),
+    )
     return compute_climb_rebound_l2(
         lin_vel_w,
         cmd_xy,
         cmd.desired_yaw,
         heading_locked,
-        deadband_mps=deadband_mps,
+        deadband_mps=db_vec,
         wall_base_mask=active_climb_mask,
-        wall_base_scale=active_zone_scale,
+        wall_base_scale=sc_vec,
         l1_weight=l1_weight,
         l2_weight=l2_weight,
     )

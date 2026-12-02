@@ -117,12 +117,18 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STRAIGHT_COMMAND_PROB,
     CLIMB_STUDENT_LATENT_LOSS_COEF,
     CLIMB_STUDENT_PPO_GRAD,
+    CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_RECOIL_DECAY_M,
     CLIMB_SUMMIT_RECOIL_MIN_SCALE,
     CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
+    CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
+    CLIMB_TALL_WALL_REBOUND_SCALE,
+    CLIMB_TALL_WALL_RECOIL_DECAY_M,
+    CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+    CLIMB_TALL_WALL_THRESHOLD_M,
     CLIMB_TASK_ID,
     CLIMB_TEACHER_ENV_RATIO,
     CLIMB_TERRAIN,
@@ -351,18 +357,18 @@ class LopeClimbTests(unittest.TestCase):
     def test_v5p6_teacher_aligned_anti_reverse_and_stair_compatible_config(self):
         self.assertEqual(CLIMB_TASK_ID, "lope-climb-high-platform")
         self.assertEqual(CLIMB_EXPERIMENT_NAME, "lope_climb_high_platform")
-        self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 0.70))
+        self.assertEqual(CLIMB_HEIGHT_RANGE_M, (0.10, 1.00))
         self.assertEqual(CLIMB_TERRAIN["size"], (11.0, 11.0))
-        self.assertEqual(CLIMB_TERRAIN["num_rows"], 25)
+        self.assertEqual(CLIMB_TERRAIN["num_rows"], 37)
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
-        self.assertEqual(CLIMB_TERRAIN["max_init_terrain_level"], 24)
+        self.assertEqual(CLIMB_TERRAIN["max_init_terrain_level"], 28)
         self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.6, 4.4))
-        self.assertEqual(CLIMB_TERRAIN["box_ring_up_proportion"], 0.1875)
-        self.assertEqual(CLIMB_TERRAIN["stepped_high_platform_proportion"], 0.125)
-        self.assertEqual(CLIMB_TERRAIN["stairs_up_proportion"], 0.25)
-        self.assertEqual(CLIMB_TERRAIN["stairs_down_proportion"], 0.25)
+        self.assertEqual(CLIMB_TERRAIN["box_ring_up_proportion"], 0.5625)
+        self.assertEqual(CLIMB_TERRAIN["stepped_high_platform_proportion"], 0.25)
+        self.assertEqual(CLIMB_TERRAIN["stairs_up_proportion"], 0.0)
+        self.assertEqual(CLIMB_TERRAIN["stairs_down_proportion"], 0.0)
         self.assertEqual(CLIMB_TERRAIN["flat_proportion"], 0.1875)
-        self.assertAlmostEqual(CLIMB_RESAMPLING_TIME_S, 6.0, places=6)
+        self.assertAlmostEqual(CLIMB_RESAMPLING_TIME_S, 10.0, places=6)
         # 50/50 symmetric bidirectional [-1.0, 1.0] from iter 0 on flat, stairs_up, and stairs_down;
         # vertical climb walls clamp to [0.0, 1.0] (preserving exact 0.0 stop).
         self.assertEqual(CLIMB_INITIAL_RANGES["lin_vel_x"], (-1.0, 1.0))
@@ -371,22 +377,26 @@ class LopeClimbTests(unittest.TestCase):
         for stair_tile in ("stairs_up", "stairs_down"):
             self.assertEqual(CLIMB_TERRAIN_MAX_COMMANDS[stair_tile]["lin_vel_x"], (-1.0, 1.0))
         self.assertLess(CLIMB_TERRAIN_MAX_COMMANDS["flat"]["lin_vel_x"][0], -1.0)
-        # v5.12 pure-blind asymmetric PPO (100% blind Student envs, privileged height-scan Critic, tempered 0.002 entropy)
+        # v5.15 pure-blind 1.00 m climb specialist (100% blind Student envs, slightly lifted 0.003 entropy for 80-100 cm launches)
         self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.0)
         self.assertTrue(CLIMB_STUDENT_PPO_GRAD)
         self.assertAlmostEqual(CLIMB_STUDENT_LATENT_LOSS_COEF, 0.0, places=6)
-        self.assertEqual(CLIMB_ENTROPY_COEF, 0.002)
-        self.assertLessEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.0)
+        self.assertEqual(CLIMB_ENTROPY_COEF, 0.003)
+        self.assertAlmostEqual(CLIMB_BAD_ORIENTATION_LIMIT_RAD, 2.05, places=6)
         self.assertEqual(CLIMB_HEIGHT_SCAN_OFFSET_X, 0.0)
-        # Guided climbing + zero-rebound summit gating + light springy trot + bidirectional stairs
+        # Guided climbing + height-scaled summit jackpot + height-aware recoil gating + light springy trot
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_WEIGHT, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_HEIGHT_PROGRESS_REF_M, 0.50, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_HEIGHT_VEL_FLOOR, 0.20, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_SUCCESS_WEIGHT, 250.0, places=6)
+        self.assertAlmostEqual(CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE, 0.60, places=6)
         self.assertGreaterEqual(CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT, 0.75)
+        self.assertAlmostEqual(CLIMB_TALL_WALL_THRESHOLD_M, 0.70, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS, 0.12, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_RECOIL_DECAY_M, 0.04, places=6)
         self.assertAlmostEqual(CLIMB_SUMMIT_RECOIL_MIN_SCALE, 0.25, places=6)
+        self.assertAlmostEqual(CLIMB_TALL_WALL_RECOIL_DECAY_M, 0.25, places=6)
+        self.assertAlmostEqual(CLIMB_TALL_WALL_RECOIL_MIN_SCALE, 0.60, places=6)
         self.assertAlmostEqual(CLIMB_ON_SUMMIT_CLEAN_WEIGHT, 1.8, places=6)
         self.assertAlmostEqual(CLIMB_TRACK_LIN_WEIGHT, 2.0, places=6)
         self.assertAlmostEqual(CLIMB_DEMOTE_HEIGHT_RATIO, 0.25, places=6)
@@ -468,20 +478,22 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N, 15.0, places=6)
         self.assertAlmostEqual(CLIMB_LEG_STAIRS_CONTACT_SCALE, 2.0, places=6)
         # Full-climb-zone L1+L2 anti-bounce + anti-strafe + stairs_down anti-hop + strong stair stall
-        self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 50.0, places=6)
-        self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_SCALE, 0.45, places=6)
+        self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 80.0, places=6)
+        self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_SCALE, 0.20, places=6)
         self.assertAlmostEqual(CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT, -0.80, places=6)
         self.assertAlmostEqual(CLIMB_REBOUND_DEADBAND_MPS, 0.08, places=6)
+        self.assertAlmostEqual(CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS, 0.25, places=6)
         self.assertAlmostEqual(CLIMB_REBOUND_L1_WEIGHT, 1.0, places=6)
         self.assertAlmostEqual(CLIMB_REBOUND_L2_WEIGHT, 2.0, places=6)
         self.assertAlmostEqual(CLIMB_REBOUND_WEIGHT, -1.8, places=6)
         self.assertAlmostEqual(CLIMB_ACTIVE_ZONE_REBOUND_SCALE, 8.0, places=6)
+        self.assertAlmostEqual(CLIMB_TALL_WALL_REBOUND_SCALE, 2.0, places=6)
         self.assertAlmostEqual(CLIMB_FRONT_SYNC_MIN_DZ_M, 0.04, places=6)
-        self.assertAlmostEqual(CLIMB_FRONT_SYNC_DEADBAND_RAD, 0.25, places=6)
-        self.assertAlmostEqual(CLIMB_REAR_SYNC_SCALE, 0.80, places=6)
-        self.assertAlmostEqual(CLIMB_FRONT_SYNC_WEIGHT, -1.5, places=6)
-        self.assertAlmostEqual(CLIMB_JOINT_VEL_DEADBAND_RAD_S, 7.5, places=6)
-        self.assertAlmostEqual(CLIMB_JOINT_VEL_EXCESS_WEIGHT, -0.06, places=6)
+        self.assertAlmostEqual(CLIMB_FRONT_SYNC_DEADBAND_RAD, 0.40, places=6)
+        self.assertAlmostEqual(CLIMB_REAR_SYNC_SCALE, 0.50, places=6)
+        self.assertAlmostEqual(CLIMB_FRONT_SYNC_WEIGHT, -0.80, places=6)
+        self.assertAlmostEqual(CLIMB_JOINT_VEL_DEADBAND_RAD_S, 12.0, places=6)
+        self.assertAlmostEqual(CLIMB_JOINT_VEL_EXCESS_WEIGHT, -0.03, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_VZ_WEIGHT, -1.2, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS, 0.10, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS, 0.95, places=6)
@@ -496,7 +508,7 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_LATERAL_DODGE_WEIGHT, -1.2, places=6)
         self.assertAlmostEqual(CLIMB_WALL_STALL_MIN_DZ_M, 0.10, places=6)
         self.assertAlmostEqual(CLIMB_WALL_STALL_TOP_MARGIN_M, 0.06, places=6)
-        self.assertAlmostEqual(CLIMB_WALL_STALL_MIN_VX_MPS, 0.30, places=6)
+        self.assertAlmostEqual(CLIMB_WALL_STALL_MIN_VX_MPS, 0.25, places=6)
         self.assertAlmostEqual(CLIMB_WALL_STALL_VZ_SCALE, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_WALL_STALL_WEIGHT, -1.0, places=6)
         self.assertAlmostEqual(CLIMB_STAIR_STALL_MIN_VX_MPS, 0.25, places=6)
@@ -653,14 +665,17 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(level_h(1), 0.125, places=6)
         self.assertAlmostEqual(level_h(12), 0.40, places=6)
         self.assertAlmostEqual(level_h(24), 0.70, places=6)
-        for row in range(25):
-            self.assertEqual(diff_to_row(row / 25.0), row)
-            self.assertEqual(diff_to_row((row + 0.5) / 25.0), row)
+        self.assertAlmostEqual(level_h(28), 0.80, places=6)
+        self.assertAlmostEqual(level_h(32), 0.90, places=6)
+        self.assertAlmostEqual(level_h(36), 1.00, places=6)
+        for row in range(37):
+            self.assertEqual(diff_to_row(row / 37.0), row)
+            self.assertEqual(diff_to_row((row + 0.5) / 37.0), row)
             if row > 0:
                 self.assertAlmostEqual(level_h(row) - level_h(row - 1), 0.025, places=6)
-        self.assertEqual(diff_to_row(1.0), 24)
+        self.assertEqual(diff_to_row(1.0), 36)
 
-        for h in (0.15, 0.45, 0.70):
+        for h in (0.15, 0.45, 0.70, 1.00):
             for pw in (2.6, 4.4):
                 mesh, origin = build_ring(size=CLIMB_TERRAIN["size"], platform_width=pw, wall_height=h)
                 self.assertTrue(np.isfinite(mesh.vertices).all())
@@ -890,14 +905,14 @@ class LopeClimbTests(unittest.TestCase):
             dtype=torch.float32,
         )
         self.assertAlmostEqual(float(pair_mean_l2(asym)[0]), float(pair_mean_l2(asym_mirror)[0]), places=6)
-        # Ascent-only bilateral front + rear leg sync (8-col THIGH_CALF_PAIRS: q_r + q_l == 0 for symmetric lift):
+        # Ascent-only bilateral front + rear leg sync (8-col THIGH_CALF_PAIRS: deadband=0.40, rear_scale=0.50 in v5.15):
         fs8 = front_sync_l2(
             torch.tensor(
                 [
                     [-0.82, 0.82, -0.82, 0.82, 1.32, -1.32, 1.32, -1.32],
-                    [-0.80, 2.05, -0.82, 0.82, 1.30, -1.30, 1.32, -1.32],
-                    [-0.82, 0.82, -0.80, 2.05, 1.32, -1.32, 1.30, -1.30],
-                    [-0.80, 2.05, -0.80, 2.05, 1.30, -1.30, 1.30, -1.30],
+                    [-0.80, 2.20, -0.82, 0.82, 1.30, -1.30, 1.32, -1.32],
+                    [-0.82, 0.82, -0.80, 2.20, 1.32, -1.32, 1.30, -1.30],
+                    [-0.80, 2.20, -0.80, 2.20, 1.30, -1.30, 1.30, -1.30],
                 ],
                 dtype=torch.float32,
             ),
@@ -905,18 +920,18 @@ class LopeClimbTests(unittest.TestCase):
         )
         self.assertAlmostEqual(float(fs8[0]), 0.0, places=6)
         self.assertAlmostEqual(float(fs8[1]), 1.0, places=5)
-        self.assertAlmostEqual(float(fs8[2]), 0.80, places=5)
+        self.assertAlmostEqual(float(fs8[2]), 0.50, places=5)
         self.assertAlmostEqual(float(fs8[3]), 0.0, places=6)
-        # Climb-zone joint velocity excess (deadband tightened to 7.5 rad/s in v5.13 to kill 15-16 rad/s rear whipping):
-        # 0: crisp lift (7.0 rad/s) -> 0.0
-        # 1: rear air-whip (15.5 rad/s on 1 joint) -> (15.5 - 7.5)^2 = 64.0
+        # Climb-zone joint velocity excess (deadband=12.0 rad/s in v5.15 unlocks RS02 launch impulse for 1.00 m):
+        # 0: explosive launch (11.5 rad/s) -> 0.0
+        # 1: wild air-whip (18.0 rad/s on 1 joint) -> (18.0 - 12.0)^2 = 36.0
         # 2: outside climb zone -> 0.0
         jv = jvel_excess_l2(
-            torch.tensor([[7.0, -6.5], [15.5, 4.0], [15.5, 4.0]], dtype=torch.float32),
+            torch.tensor([[11.5, -10.5], [18.0, 4.0], [18.0, 4.0]], dtype=torch.float32),
             torch.tensor([True, True, False], dtype=torch.bool),
         )
         self.assertAlmostEqual(float(jv[0]), 0.0, places=6)
-        self.assertAlmostEqual(float(jv[1]), 64.0, places=4)
+        self.assertAlmostEqual(float(jv[1]), 36.0, places=4)
         self.assertAlmostEqual(float(jv[2]), 0.0, places=6)
         # v5.10 commanded uphill detection from height scan:
         # 3 rays: rear (-0.5, 0), under (0, 0), front (+0.5, 0)
@@ -1094,9 +1109,9 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(float(stl[3]), 0.0, places=6)
         self.assertAlmostEqual(float(stl[4]), 0.0, places=6)
         self.assertAlmostEqual(float(stl[5]), 0.0, places=6)
-        # v5.13 full-ascent momentum continuity (catches mid-wall ledge pause at dz=22cm while exempting active vz climb & top):
-        # 0: ledge pause (dz=0.22 < 0.54, vx=0.04, vz=0.02 -> v_eff=0.07 vs 0.30 -> (0.30-0.07)/0.30 = 0.7667)
-        # 1: smooth upward climb (dz=0.22, vx=0.04, vz=0.50 -> v_eff=0.79 >= 0.30 -> 0.0)
+        # v5.15 full-ascent momentum continuity (min_vx=0.25 m/s allows brief crouch-load on 90-100 cm walls):
+        # 0: ledge pause (dz=0.22 < 0.54, vx=0.04, vz=0.02 -> v_eff=0.07 vs 0.25 -> (0.25-0.07)/0.25 = 0.72)
+        # 1: smooth upward climb (dz=0.22, vx=0.04, vz=0.50 -> v_eff=0.79 >= 0.25 -> 0.0)
         # 2: already near top (dz=0.56 >= 0.54, vx=0.0, vz=0.0 -> 0.0)
         stl_mid = wall_stall(
             torch.tensor([[0.04, 0.0], [0.04, 0.0], [0.0, 0.0]], dtype=torch.float32),
@@ -1107,7 +1122,7 @@ class LopeClimbTests(unittest.TestCase):
             lin_vel_z=torch.tensor([0.02, 0.50, 0.0], dtype=torch.float32),
             target_h=torch.tensor([0.60, 0.60, 0.60], dtype=torch.float32),
         )
-        self.assertAlmostEqual(float(stl_mid[0]), (0.30 - 0.07) / 0.30, places=4)
+        self.assertAlmostEqual(float(stl_mid[0]), (0.25 - 0.07) / 0.25, places=4)
         self.assertAlmostEqual(float(stl_mid[1]), 0.0, places=6)
         self.assertAlmostEqual(float(stl_mid[2]), 0.0, places=6)
         # Stairs (up and down) must share anti-dodge heading lock with climb tiles; flat remains free body-frame.
@@ -1250,19 +1265,37 @@ class LopeClimbTests(unittest.TestCase):
         pulse, updated = summit_pulse(root_z, origin_z, target_h_t, is_climb_t, grav_b, reached)
         self.assertEqual(pulse.tolist(), [1.0, 0.0, 0.0, 0.0, 0.0])
         self.assertEqual(updated.tolist(), [True, True, False, False, False])
-        # v5.12 zero-step-back summit gating (0 cm -> 1.0, 4 cm -> exp(-1)=0.368, 15 cm -> 0.25 floor):
-        pulse_rec, _ = summit_pulse(
-            torch.tensor([0.80, 0.80, 0.80], dtype=torch.float32),
+        # v5.15 height-scaled summit jackpot + height-aware recoil gating (<=70 cm crisp vs >70 cm crouch-clearance):
+        # 0: 50 cm, 0 cm recoil -> 1.0
+        # 1: 100 cm, 0 cm recoil -> 1.60 (+60% jackpot!)
+        # 2: 100 cm, 25 cm crouch-setup (decay=0.25, floor=0.60) -> 1.60 * max(exp(-1), 0.60) = 0.96
+        pulse_h, _ = summit_pulse(
+            torch.tensor([0.80, 1.30, 1.30], dtype=torch.float32),
             torch.zeros(3, dtype=torch.float32),
-            torch.tensor([0.50, 0.50, 0.50], dtype=torch.float32),
+            torch.tensor([0.50, 1.00, 1.00], dtype=torch.float32),
             torch.tensor([True, True, True], dtype=torch.bool),
             torch.tensor([[0.0, 0.0, -1.0]] * 3, dtype=torch.float32),
             torch.tensor([False, False, False], dtype=torch.bool),
-            wall_recoil_m=torch.tensor([0.0, 0.04, 0.15], dtype=torch.float32),
+            wall_recoil_m=torch.tensor([0.0, 0.0, 0.25], dtype=torch.float32),
+            recoil_decay_m=torch.tensor([0.04, 0.25, 0.25], dtype=torch.float32),
+            recoil_min_scale=torch.tensor([0.25, 0.60, 0.60], dtype=torch.float32),
+            height_bonus_slope=0.60,
         )
-        self.assertAlmostEqual(float(pulse_rec[0]), 1.0, places=5)
-        self.assertAlmostEqual(float(pulse_rec[1]), math.exp(-1.0), places=5)
-        self.assertAlmostEqual(float(pulse_rec[2]), 0.25, places=5)
+        self.assertAlmostEqual(float(pulse_h[0]), 1.0, places=5)
+        self.assertAlmostEqual(float(pulse_h[1]), 1.60, places=5)
+        self.assertAlmostEqual(float(pulse_h[2]), 0.96, places=5)
+        # Height-aware rebound helper: -0.20 m/s is penalized on <=70 cm (db=0.08, 8x) but 0.0 on >70 cm (db=0.25, 2x)
+        reb_h = rebound_l2(
+            torch.tensor([[-0.20, 0.0], [-0.20, 0.0]], dtype=torch.float32),
+            torch.tensor([[0.80, 0.0], [0.80, 0.0]], dtype=torch.float32),
+            torch.zeros(2, dtype=torch.float32),
+            torch.tensor([True, True], dtype=torch.bool),
+            deadband_mps=torch.tensor([0.08, 0.25], dtype=torch.float32),
+            wall_base_mask=torch.tensor([True, True], dtype=torch.bool),
+            wall_base_scale=torch.tensor([8.0, 2.0], dtype=torch.float32),
+        )
+        self.assertGreater(float(reb_h[0]), 1.0)
+        self.assertAlmostEqual(float(reb_h[1]), 0.0, places=6)
 
         # Posture- and velocity-gated clean summit reward:
         # 0: level, 0.30 m above 0.50 m deck, trotting (vel_gate=1.0) -> 1.0
@@ -1570,15 +1603,15 @@ class LopeClimbTests(unittest.TestCase):
             "--task", CLIMB_TASK_ID,
             "--checkpoint", "model_1000.pt",
             "--terrain", "box_ring_up",
-            "--level", "24",
+            "--level", "36",
         )
         self.assertEqual(play["play_terrain"], "box_ring_up")
-        self.assertEqual(play["play_fixed_level"], 24)
+        self.assertEqual(play["play_fixed_level"], 36)
         run_plan(
             "play",
             "--task", CLIMB_TASK_ID,
             "--checkpoint", "model_1000.pt",
-            "--level", "25",
+            "--level", "37",
             expect_ok=False,
         )
 
