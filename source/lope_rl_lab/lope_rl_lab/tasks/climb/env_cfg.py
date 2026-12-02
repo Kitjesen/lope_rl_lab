@@ -26,13 +26,26 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_ACTION_SMOOTHNESS_WEIGHT,
     CLIMB_ANG_VEL_XY_WEIGHT,
     CLIMB_BAD_ORIENTATION_LIMIT_RAD,
+    CLIMB_BASE_ASCENT_CONTACT_SCALE,
+    CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
     CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
     CLIMB_BODY_ROLL_WEIGHT,
     CLIMB_EPISODE_LENGTH_S,
+    CLIMB_FEET_REGULATION_WEIGHT,
     CLIMB_FEET_SLIDE_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
+    CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
+    CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT,
+    CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT,
     CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
+    CLIMB_FRONT_SYNC_DEADBAND_RAD,
+    CLIMB_FRONT_SYNC_MIN_DZ_M,
+    CLIMB_FRONT_SYNC_WEIGHT,
     CLIMB_HEIGHT_PROGRESS_WEIGHT,
     CLIMB_HEIGHT_SCAN_OFFSET_X,
     CLIMB_HIP_POS_WEIGHT,
@@ -41,18 +54,68 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_JOINT_POS_WEIGHT,
     CLIMB_JOINT_POWER_WEIGHT,
     CLIMB_JOINT_TORQUE_WEIGHT,
+    CLIMB_JOINT_VEL_DEADBAND_RAD_S,
+    CLIMB_JOINT_VEL_EXCESS_WEIGHT,
+    CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+    CLIMB_LATERAL_DODGE_WEIGHT,
+    CLIMB_LEG_ASCENT_CONTACT_SCALE,
+    CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
+    CLIMB_LEG_STAIRS_CONTACT_SCALE,
+    CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
     CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
+    CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+    CLIMB_REBOUND_DEADBAND_MPS,
+    CLIMB_REBOUND_WEIGHT,
+    CLIMB_STAIR_STALL_MIN_VX_MPS,
+    CLIMB_STAIR_STALL_WEIGHT,
+    CLIMB_STAIRS_BASE_HEIGHT_SCALE,
+    CLIMB_STAIRS_DOWN_AIRBORNE_HOP_WEIGHT,
+    CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE,
+    CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT,
+    CLIMB_STAIRS_DOWN_BOTH_REAR_AIR_WEIGHT,
+    CLIMB_STAIRS_DOWN_CONTACT_THRESHOLD_N,
+    CLIMB_STAIRS_DOWN_FEET_REGULATION_SCALE,
+    CLIMB_STAIRS_DOWN_FLIGHT0_WEIGHT,
+    CLIMB_STAIRS_DOWN_JOINT_EXCESS_DEADBAND_RAD,
+    CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
+    CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS,
+    CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS,
+    CLIMB_STAIRS_DOWN_VZ_WEIGHT,
+    CLIMB_STAIRS_FEET_REGULATION_SCALE,
+    CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
+    CLIMB_STAIRS_JOINT_L2_SCALE,
+    CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
     CLIMB_TRACK_YAW_WEIGHT,
+    CLIMB_WALL_BASE_REBOUND_MAX_DZ_M,
+    CLIMB_WALL_BASE_REBOUND_SCALE,
+    CLIMB_WALL_STALL_MIN_DZ_M,
+    CLIMB_WALL_STALL_MIN_VX_MPS,
+    CLIMB_WALL_STALL_WEIGHT,
 )
 from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
 from lope_rl_lab.tasks.climb.mdp.rewards import (
     body_roll_l2,
+    climb_aware_undesired_contacts,
+    climb_front_leg_sync_l2,
     climb_height_progress,
+    climb_joint_vel_excess_l2,
+    climb_lateral_dodge_penalty,
+    climb_rebound_penalty,
+    climb_summit_success,
+    climb_wall_stall_penalty,
     flat_or_summit_base_height_l2,
+    flat_or_summit_feet_air_time,
+    flat_or_summit_feet_regulation,
+    flat_or_summit_joint_deviation_l2,
     flat_or_summit_orientation_l2,
+    on_summit_clean,
+    stair_stall_penalty,
+    stairs_down_airborne_hop_penalty,
+    stairs_down_lin_vel_z_l2,
+    track_lin_vel_xy_anti_dodge,
 )
 from lope_rl_lab.tasks.climb.terrain_cfg import LopeTerrainImporterCfg, climb_terrain_cfg
 from lope_rl_lab.tasks.locomotion.config import (
@@ -75,6 +138,11 @@ ROBOT = SceneEntityCfg("robot")
 LEGS = SceneEntityCfg("robot", joint_names=list(JOINT_NAMES), preserve_order=True)
 HIPS = SceneEntityCfg("robot", joint_names=[".*_hip_joint"])
 THIGH_CALF = SceneEntityCfg("robot", joint_names=[".*_(thigh|calf)_joint"])
+FRONT_THIGH_CALF = SceneEntityCfg(
+    "robot",
+    joint_names=["fr_thigh_joint", "fl_thigh_joint", "fr_calf_joint", "fl_calf_joint"],
+    preserve_order=True,
+)
 FEET = SceneEntityCfg("robot", body_names=list(FOOT_BODIES), preserve_order=True)
 FOOT_CONTACTS = SceneEntityCfg("contact_forces", body_names=list(FOOT_BODIES), preserve_order=True)
 LEG_CONTACTS = SceneEntityCfg("contact_forces", body_names=[".*_(thigh|calf)_Link"])
@@ -84,12 +152,12 @@ HEIGHT_SENSOR = SceneEntityCfg("height_scanner")
 
 @configclass
 class ClimbRewardsCfg:
-    """Velocity tracking + single capped elevation progress + clean posture guardrails."""
+    """Anti-dodge tracking + climb guidance + natural dog-leg trot + smooth alternating stairs + reverse stair motion."""
 
     track_lin_vel_xy_exp = RewardTermCfg(
-        func=go2_rewards.track_lin_vel_xy_exp,
+        func=track_lin_vel_xy_anti_dodge,
         weight=CLIMB_TRACK_LIN_WEIGHT,
-        params={"command_name": "base_velocity", "std": TRACK_LIN_STD},
+        params={"command_name": "base_velocity", "std": TRACK_LIN_STD, "asset_cfg": ROBOT},
     )
     track_ang_vel_z_exp = RewardTermCfg(
         func=go2_rewards.track_ang_vel_z_exp,
@@ -99,6 +167,17 @@ class ClimbRewardsCfg:
     climb_height_progress = RewardTermCfg(
         func=climb_height_progress,
         weight=CLIMB_HEIGHT_PROGRESS_WEIGHT,
+        params={"command_name": "base_velocity"},
+    )
+    climb_summit_success = RewardTermCfg(
+        func=climb_summit_success,
+        weight=CLIMB_SUMMIT_SUCCESS_WEIGHT,
+        params={"command_name": "base_velocity"},
+    )
+    on_summit_clean = RewardTermCfg(
+        func=on_summit_clean,
+        weight=CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
+        params={"asset_cfg": ROBOT, "target_height": BASE_HEIGHT_TARGET_M, "command_name": "base_velocity"},
     )
     body_roll_l2 = RewardTermCfg(
         func=body_roll_l2,
@@ -119,6 +198,8 @@ class ClimbRewardsCfg:
             "sensor_cfg": HEIGHT_SENSOR,
             "x_range": HEIGHT_SCAN_X,
             "y_range": HEIGHT_SCAN_Y,
+            "stair_up_scale": CLIMB_STAIRS_BASE_HEIGHT_SCALE,
+            "stair_down_scale": CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE,
         },
     )
     ang_vel_xy_l2 = RewardTermCfg(
@@ -155,20 +236,162 @@ class ClimbRewardsCfg:
         weight=CLIMB_ACTION_SMOOTHNESS_WEIGHT,
         params={"max_penalty": 50.0},
     )
+    flat_or_summit_feet_regulation = RewardTermCfg(
+        func=flat_or_summit_feet_regulation,
+        weight=CLIMB_FEET_REGULATION_WEIGHT,
+        params={
+            "base_height_target": BASE_HEIGHT_TARGET_M,
+            "asset_cfg": FEET,
+            "sensor_cfg": HEIGHT_SENSOR,
+            "x_range": HEIGHT_SCAN_X,
+            "y_range": HEIGHT_SCAN_Y,
+            "stair_up_scale": CLIMB_STAIRS_FEET_REGULATION_SCALE,
+            "stair_down_scale": CLIMB_STAIRS_DOWN_FEET_REGULATION_SCALE,
+        },
+    )
+    flat_or_summit_feet_air_time = RewardTermCfg(
+        func=flat_or_summit_feet_air_time,
+        weight=CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "sensor_cfg": FOOT_CONTACTS,
+            "asset_cfg": ROBOT,
+            "threshold_s": CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
+            "max_air_time_s": CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
+        },
+    )
     feet_slide = RewardTermCfg(
         func=feet_slide,
         weight=CLIMB_FEET_SLIDE_WEIGHT,
         params={"sensor_cfg": FOOT_CONTACTS, "asset_cfg": FEET},
     )
     leg_undesired_contacts = RewardTermCfg(
-        func=go2_rewards.undesired_contacts,
+        func=climb_aware_undesired_contacts,
         weight=CLIMB_LEG_UNDESIRED_CONTACT_WEIGHT,
-        params={"threshold": CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, "sensor_cfg": LEG_CONTACTS},
+        params={
+            "normal_threshold": CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N,
+            "climb_threshold": CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N,
+            "climb_scale": CLIMB_LEG_ASCENT_CONTACT_SCALE,
+            "stair_threshold": CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N,
+            "stair_scale": CLIMB_LEG_STAIRS_CONTACT_SCALE,
+            "sensor_cfg": LEG_CONTACTS,
+        },
     )
     base_undesired_contacts = RewardTermCfg(
-        func=go2_rewards.undesired_contacts,
+        func=climb_aware_undesired_contacts,
         weight=CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT,
-        params={"threshold": CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N, "sensor_cfg": BASE_CONTACT},
+        params={
+            "normal_threshold": CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N,
+            "climb_threshold": CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N,
+            "climb_scale": CLIMB_BASE_ASCENT_CONTACT_SCALE,
+            "sensor_cfg": BASE_CONTACT,
+        },
+    )
+    climb_rebound_penalty = RewardTermCfg(
+        func=climb_rebound_penalty,
+        weight=CLIMB_REBOUND_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "deadband_mps": CLIMB_REBOUND_DEADBAND_MPS,
+            "wall_base_scale": CLIMB_WALL_BASE_REBOUND_SCALE,
+            "wall_base_max_dz_m": CLIMB_WALL_BASE_REBOUND_MAX_DZ_M,
+        },
+    )
+    climb_front_leg_sync_l2 = RewardTermCfg(
+        func=climb_front_leg_sync_l2,
+        weight=CLIMB_FRONT_SYNC_WEIGHT,
+        params={
+            "asset_cfg": FRONT_THIGH_CALF,
+            "deadband_rad": CLIMB_FRONT_SYNC_DEADBAND_RAD,
+            "min_dz_m": CLIMB_FRONT_SYNC_MIN_DZ_M,
+        },
+    )
+    climb_joint_vel_excess_l2 = RewardTermCfg(
+        func=climb_joint_vel_excess_l2,
+        weight=CLIMB_JOINT_VEL_EXCESS_WEIGHT,
+        params={
+            "asset_cfg": LEGS,
+            "deadband_rad_s": CLIMB_JOINT_VEL_DEADBAND_RAD_S,
+        },
+    )
+    stairs_down_lin_vel_z_l2 = RewardTermCfg(
+        func=stairs_down_lin_vel_z_l2,
+        weight=CLIMB_STAIRS_DOWN_VZ_WEIGHT,
+        params={
+            "asset_cfg": ROBOT,
+            "command_name": "base_velocity",
+            "sensor_cfg": HEIGHT_SENSOR,
+            "up_deadband_mps": CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS,
+            "down_deadband_mps": CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS,
+            "uphill_delta_m": CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
+        },
+    )
+    stairs_down_airborne_hop_penalty = RewardTermCfg(
+        func=stairs_down_airborne_hop_penalty,
+        weight=CLIMB_STAIRS_DOWN_AIRBORNE_HOP_WEIGHT,
+        params={
+            "sensor_cfg": FOOT_CONTACTS,
+            "command_name": "base_velocity",
+            "height_sensor_cfg": HEIGHT_SENSOR,
+            "contact_threshold_n": CLIMB_STAIRS_DOWN_CONTACT_THRESHOLD_N,
+            "flight0_weight": CLIMB_STAIRS_DOWN_FLIGHT0_WEIGHT,
+            "both_front_weight": CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT,
+            "both_rear_weight": CLIMB_STAIRS_DOWN_BOTH_REAR_AIR_WEIGHT,
+            "uphill_delta_m": CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
+        },
+    )
+    climb_lateral_dodge_penalty = RewardTermCfg(
+        func=climb_lateral_dodge_penalty,
+        weight=CLIMB_LATERAL_DODGE_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "deadband_mps": CLIMB_LATERAL_DODGE_DEADBAND_MPS,
+        },
+    )
+    climb_wall_stall_penalty = RewardTermCfg(
+        func=climb_wall_stall_penalty,
+        weight=CLIMB_WALL_STALL_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "min_dz_m": CLIMB_WALL_STALL_MIN_DZ_M,
+            "min_vx_mps": CLIMB_WALL_STALL_MIN_VX_MPS,
+        },
+    )
+    stair_stall_penalty = RewardTermCfg(
+        func=stair_stall_penalty,
+        weight=CLIMB_STAIR_STALL_WEIGHT,
+        params={
+            "command_name": "base_velocity",
+            "asset_cfg": ROBOT,
+            "min_vx_mps": CLIMB_STAIR_STALL_MIN_VX_MPS,
+        },
+    )
+    flat_or_summit_hip_pos_l2 = RewardTermCfg(
+        func=flat_or_summit_joint_deviation_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT,
+        params={"asset_cfg": HIPS, "deadband_rad": 0.0},
+    )
+    flat_or_summit_joint_excess_l2 = RewardTermCfg(
+        func=flat_or_summit_joint_deviation_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT,
+        params={
+            "asset_cfg": THIGH_CALF,
+            "deadband_rad": CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD,
+            "stair_up_deadband_rad": CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
+            "stair_down_deadband_rad": CLIMB_STAIRS_DOWN_JOINT_EXCESS_DEADBAND_RAD,
+        },
+    )
+    flat_or_summit_joint_pos_l2 = RewardTermCfg(
+        func=flat_or_summit_joint_deviation_l2,
+        weight=CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT,
+        params={
+            "asset_cfg": THIGH_CALF,
+            "deadband_rad": 0.0,
+            "stair_scale": CLIMB_STAIRS_JOINT_L2_SCALE,
+        },
     )
     hip_pos_penalty_l1 = RewardTermCfg(
         func=go2_rewards.joint_pos_penalty_l1,
@@ -227,7 +450,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_balanced_abs_10_70cm_v4"
+    lope_terrain_schema: str = "lope_climb_v5p10_routeA_natural_gait_stairs_reverse_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):
