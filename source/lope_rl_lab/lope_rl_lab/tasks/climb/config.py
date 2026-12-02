@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.12 pure-blind asymmetric PPO: zero-rebound tactile wall ascent & light springy trot."""
+"""Pure-Python constants for v5.13 pure-blind PPO: Spot-style trot GaitReward on flat & stairs_down + silky zero-pause/zero-flail climb."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -137,20 +137,29 @@ CLIMB_FLAT_OR_SUMMIT_PAIR_MEAN_POSTURE_WEIGHT = -1.5
 CLIMB_STAIRS_UP_PAIR_MEAN_SCALE = 0.15
 CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE = 0.50
 CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_THRESHOLD_N = 95.0
+CLIMB_STAIRS_DOWN_FOOT_IMPACT_THRESHOLD_N = 135.0
+CLIMB_STAIRS_DOWN_FOOT_IMPACT_SCALE = 0.60
 CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_SCALE_N = 50.0
 CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_WEIGHT = -0.80
+# NVIDIA IsaacLab Spot-style diagonal trot contact-timing reward (sync FR/RL & FL/RR, async adjacent pairs):
+# requires zero observation changes, enforces rhythmic diagonal trotting on flat, summit, AND downhill stairs_down
+# (boosted 1.25x on stairs_down -> +1.0 effective) while staying 0.0 on active walls & ascending stairs.
+CLIMB_TROT_GAIT_SYNC_WEIGHT = 0.80
+CLIMB_TROT_GAIT_SYNC_STD = 0.10
+CLIMB_TROT_GAIT_SYNC_MAX_ERR_S = 0.20
+CLIMB_STAIRS_DOWN_TROT_GAIT_SCALE = 1.25
 CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD = 0.42
 CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD = 0.65
 CLIMB_STAIRS_DOWN_JOINT_EXCESS_DEADBAND_RAD = 0.45
 CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT = -1.5
 CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT = -0.05
 CLIMB_STAIRS_JOINT_L2_SCALE = 0.15
-# Sweet-spot feet_air_time strictly on flat/approach/summit (0.0 on walls & stairs):
-# threshold=0.20s / max=0.28s peaks right at 2.3-2.6 Hz (air 0.22-0.26s, 30-34 cm/stride) while
-# penalizing choppy 3.3-3.8 Hz shuffling (<0.18s) and preventing sluggish <1.9 Hz leg hanging (>0.28s).
+# Sweet-spot feet_air_time on flat/approach/summit + gentle 0.40x on downhill stairs_down (0.0 on walls & uphill stairs):
+# threshold=0.20s / max=0.28s peaks right at 2.3-2.6 Hz (air 0.22-0.26s, 30-34 cm/stride).
 CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_WEIGHT = 3.0
 CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S = 0.20
 CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S = 0.28
+CLIMB_STAIRS_DOWN_FEET_AIR_TIME_SCALE = 0.40
 CLIMB_ANG_VEL_XY_WEIGHT = -0.04
 CLIMB_JOINT_TORQUE_WEIGHT = -4.0e-5
 CLIMB_JOINT_ACC_WEIGHT = -2.0e-7
@@ -179,19 +188,24 @@ CLIMB_REBOUND_WEIGHT = -1.8
 CLIMB_ACTIVE_ZONE_REBOUND_SCALE = 8.0
 CLIMB_LATERAL_DODGE_DEADBAND_MPS = 0.15
 CLIMB_LATERAL_DODGE_WEIGHT = -1.2
+# Full-ascent momentum continuity (eliminates the 0.36 s ledge-hanging pause at dz=+21..24 cm):
+# requires forward + 1.5*upward speed >= 0.30 m/s throughout the entire ascent up to target_h - 0.06 m.
 CLIMB_WALL_STALL_MIN_DZ_M = 0.10
-CLIMB_WALL_STALL_MIN_VX_MPS = 0.25
-# Gentle wall-stall (-0.5) prevents pressuring the robot to kick backward for a running leap.
-CLIMB_WALL_STALL_WEIGHT = -0.5
+CLIMB_WALL_STALL_TOP_MARGIN_M = 0.06
+CLIMB_WALL_STALL_MIN_VX_MPS = 0.30
+CLIMB_WALL_STALL_VZ_SCALE = 1.5
+CLIMB_WALL_STALL_WEIGHT = -1.0
 # Strong active stair stall penalty (-2.0) on stairs_up & stairs_down breaks -0.70 reverse stair freeze.
 CLIMB_STAIR_STALL_MIN_VX_MPS = 0.25
 CLIMB_STAIR_STALL_WEIGHT = -2.0
-# Active-ascent-only anti-flail constraints:
-CLIMB_FRONT_SYNC_MIN_DZ_M = 0.06
+# Active-ascent-only anti-flail constraints (both front & rear bilateral sync + tighter 7.5 rad/s vel cap):
+# eliminates rear-leg 16 rad/s air-whipping & 1.52 rad scissoring during wall pull-over.
+CLIMB_FRONT_SYNC_MIN_DZ_M = 0.04
 CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.25
-CLIMB_FRONT_SYNC_WEIGHT = -1.2
-CLIMB_JOINT_VEL_DEADBAND_RAD_S = 9.0
-CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.025
+CLIMB_REAR_SYNC_SCALE = 0.80
+CLIMB_FRONT_SYNC_WEIGHT = -1.5
+CLIMB_JOINT_VEL_DEADBAND_RAD_S = 7.5
+CLIMB_JOINT_VEL_EXCESS_WEIGHT = -0.06
 # Descent-only stairs_down smoothness & anti-bounding guards (automatically exempt when commanded uphill):
 CLIMB_STAIRS_DOWN_VZ_WEIGHT = -1.2
 CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS = 0.10
