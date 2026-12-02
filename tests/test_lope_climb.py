@@ -72,9 +72,14 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_REBOUND_L1_WEIGHT,
     CLIMB_REBOUND_L2_WEIGHT,
     CLIMB_REBOUND_WEIGHT,
+    CLIMB_RESAMPLING_TIME_S,
+    CLIMB_STAIR_FEET_STUMBLE_FORCE_RATIO,
+    CLIMB_STAIR_FEET_STUMBLE_MIN_XY_N,
+    CLIMB_STAIR_FEET_STUMBLE_WEIGHT,
     CLIMB_STAIR_STALL_MIN_VX_MPS,
     CLIMB_STAIR_STALL_WEIGHT,
     CLIMB_STAIRS_BASE_HEIGHT_SCALE,
+    CLIMB_STAIRS_BASE_HEIGHT_TARGET_M,
     CLIMB_STAIRS_DOWN_AIRBORNE_HOP_WEIGHT,
     CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE,
     CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT,
@@ -87,18 +92,28 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_DOWN_FOOT_IMPACT_THRESHOLD_N,
     CLIMB_STAIRS_DOWN_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE,
+    CLIMB_STAIRS_DOWN_PITCH_DEADBAND_SIN,
     CLIMB_STAIRS_DOWN_TROT_GAIT_SCALE,
     CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
     CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS,
     CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS,
     CLIMB_STAIRS_DOWN_VZ_WEIGHT,
+    CLIMB_STAIRS_FEET_AIR_TIME_MAX_S,
+    CLIMB_STAIRS_FEET_AIR_TIME_THRESHOLD_S,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_STAIRS_JOINT_L2_SCALE,
+    CLIMB_STAIRS_PITCH_WEIGHT,
     CLIMB_STAIRS_PROGRESS_MAX_M,
     CLIMB_STAIRS_PROGRESS_SCALE,
     CLIMB_STAIRS_PROMOTE_DISTANCE_M,
+    CLIMB_STAIRS_TROT_GAIT_SYNC_STD,
+    CLIMB_STAIRS_UP_AIRBORNE_HOP_SCALE,
+    CLIMB_STAIRS_UP_FEET_AIR_TIME_SCALE,
     CLIMB_STAIRS_UP_PAIR_MEAN_SCALE,
+    CLIMB_STAIRS_UP_PITCH_DEADBAND_SIN,
+    CLIMB_STAIRS_UP_PITCH_SCALE,
+    CLIMB_STAIRS_UP_TROT_GAIT_SCALE,
     CLIMB_STRAIGHT_COMMAND_PROB,
     CLIMB_STUDENT_LATENT_LOSS_COEF,
     CLIMB_STUDENT_PPO_GRAD,
@@ -258,12 +273,14 @@ def _load_compute_climb_level_updates():
         from lope_rl_lab.tasks.climb.mdp.curriculums import compute_climb_level_updates
         from lope_rl_lab.tasks.climb.mdp.rewards import (
             _HEADING_LOCKED_SUB_TERRAINS,
+            climb_aware_feet_stumble,
             climb_front_leg_sync_l2,
             climb_lateral_dodge_penalty,
             climb_rebound_penalty,
             compute_absolute_height_progress,
             compute_active_climb_zone,
             compute_anti_dodge_lin_vel_exp,
+            compute_climb_aware_feet_stumble,
             compute_climb_front_leg_sync_l2,
             compute_climb_joint_vel_excess_l2,
             compute_climb_lateral_dodge_l2,
@@ -279,6 +296,7 @@ def _load_compute_climb_level_updates():
             compute_stair_stall,
             compute_stairs_down_airborne_hop,
             compute_stairs_down_lin_vel_z_l2,
+            compute_stairs_pitch_l2,
             compute_summit_success_pulse,
             compute_trot_gait_sync,
             flat_or_summit_base_height_l2,
@@ -290,6 +308,7 @@ def _load_compute_climb_level_updates():
         sync_src = inspect.getsource(climb_front_leg_sync_l2)
         bh_src = inspect.getsource(flat_or_summit_base_height_l2)
         pm_src = inspect.getsource(flat_or_summit_pair_mean_posture_l2)
+        st_src = inspect.getsource(climb_aware_feet_stumble)
     finally:
         for name in installed:
             sys.modules.pop(name, None)
@@ -299,6 +318,7 @@ def _load_compute_climb_level_updates():
         compute_absolute_height_progress,
         compute_active_climb_zone,
         compute_anti_dodge_lin_vel_exp,
+        compute_climb_aware_feet_stumble,
         compute_climb_front_leg_sync_l2,
         compute_climb_joint_vel_excess_l2,
         compute_climb_lateral_dodge_l2,
@@ -313,6 +333,7 @@ def _load_compute_climb_level_updates():
         compute_stair_stall,
         compute_stairs_down_airborne_hop,
         compute_stairs_down_lin_vel_z_l2,
+        compute_stairs_pitch_l2,
         compute_summit_success_pulse,
         compute_trot_gait_sync,
         compute_on_summit_clean,
@@ -322,6 +343,7 @@ def _load_compute_climb_level_updates():
         sync_src,
         bh_src,
         pm_src,
+        st_src,
     )
 
 
@@ -335,19 +357,20 @@ class LopeClimbTests(unittest.TestCase):
         self.assertEqual(CLIMB_TERRAIN["num_cols"], 16)
         self.assertEqual(CLIMB_TERRAIN["max_init_terrain_level"], 24)
         self.assertEqual(CLIMB_TERRAIN["platform_width_range"], (2.6, 4.4))
-        self.assertEqual(CLIMB_TERRAIN["box_ring_up_proportion"], 0.25)
-        self.assertEqual(CLIMB_TERRAIN["stepped_high_platform_proportion"], 0.1875)
+        self.assertEqual(CLIMB_TERRAIN["box_ring_up_proportion"], 0.1875)
+        self.assertEqual(CLIMB_TERRAIN["stepped_high_platform_proportion"], 0.125)
         self.assertEqual(CLIMB_TERRAIN["stairs_up_proportion"], 0.25)
-        self.assertEqual(CLIMB_TERRAIN["stairs_down_proportion"], 0.125)
+        self.assertEqual(CLIMB_TERRAIN["stairs_down_proportion"], 0.25)
         self.assertEqual(CLIMB_TERRAIN["flat_proportion"], 0.1875)
-        # Bidirectional [-0.8, 1.0] from iter 0 on flat, stairs_up, and stairs_down eliminates stair reverse freeze;
+        self.assertAlmostEqual(CLIMB_RESAMPLING_TIME_S, 6.0, places=6)
+        # 50/50 symmetric bidirectional [-1.0, 1.0] from iter 0 on flat, stairs_up, and stairs_down;
         # vertical climb walls clamp to [0.0, 1.0] (preserving exact 0.0 stop).
-        self.assertEqual(CLIMB_INITIAL_RANGES["lin_vel_x"], (-0.8, 1.0))
+        self.assertEqual(CLIMB_INITIAL_RANGES["lin_vel_x"], (-1.0, 1.0))
         for fwd_tile in ("box_ring_up", "stepped_high_platform"):
             self.assertEqual(CLIMB_TERRAIN_MAX_COMMANDS[fwd_tile]["lin_vel_x"], (0.0, 1.0))
         for stair_tile in ("stairs_up", "stairs_down"):
-            self.assertEqual(CLIMB_TERRAIN_MAX_COMMANDS[stair_tile]["lin_vel_x"], (-0.8, 1.0))
-        self.assertLess(CLIMB_TERRAIN_MAX_COMMANDS["flat"]["lin_vel_x"][0], -0.8)
+            self.assertEqual(CLIMB_TERRAIN_MAX_COMMANDS[stair_tile]["lin_vel_x"], (-1.0, 1.0))
+        self.assertLess(CLIMB_TERRAIN_MAX_COMMANDS["flat"]["lin_vel_x"][0], -1.0)
         # v5.12 pure-blind asymmetric PPO (100% blind Student envs, privileged height-scan Critic, tempered 0.002 entropy)
         self.assertEqual(CLIMB_TEACHER_ENV_RATIO, 0.0)
         self.assertTrue(CLIMB_STUDENT_PPO_GRAD)
@@ -377,38 +400,51 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_STAIRS_PROGRESS_MAX_M, 2.0, places=6)
         self.assertAlmostEqual(CLIMB_STRAIGHT_COMMAND_PROB, 0.40, places=6)
         self.assertAlmostEqual(CLIMB_BASE_HEIGHT_TARGET_M, 0.325, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_BASE_HEIGHT_TARGET_M, 0.295, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_BASE_HEIGHT_SCALE, 0.30, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE, 0.70, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE, 0.45, places=6)
         self.assertAlmostEqual(CLIMB_FEET_REGULATION_WEIGHT, -0.08, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_FEET_REGULATION_SCALE, 0.20, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_FEET_REGULATION_SCALE, 0.60, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_FEET_REGULATION_SCALE, 0.35, places=6)
         self.assertAlmostEqual(CLIMB_FEET_SLIDE_WEIGHT, -0.25, places=6)
+        self.assertAlmostEqual(CLIMB_STAIR_FEET_STUMBLE_FORCE_RATIO, 3.5, places=6)
+        self.assertAlmostEqual(CLIMB_STAIR_FEET_STUMBLE_MIN_XY_N, 5.0, places=6)
+        self.assertAlmostEqual(CLIMB_STAIR_FEET_STUMBLE_WEIGHT, -0.45, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT, -4.0, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_PITCH_WEIGHT, -3.5, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_PITCH_DEADBAND_SIN, 0.24, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_UP_PITCH_DEADBAND_SIN, 0.38, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_UP_PITCH_SCALE, 0.45, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT, -10.0, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_LIN_VEL_Z_WEIGHT, -0.60, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_HIP_L2_WEIGHT, -2.5, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_PAIR_MEAN_POSTURE_WEIGHT, -1.5, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_UP_PAIR_MEAN_SCALE, 0.15, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE, 0.50, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_UP_PAIR_MEAN_SCALE, 0.0, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE, 0.0, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_THRESHOLD_N, 95.0, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_FOOT_IMPACT_THRESHOLD_N, 135.0, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_FOOT_IMPACT_SCALE, 0.60, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_SCALE_N, 50.0, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_FOOT_IMPACT_WEIGHT, -0.80, places=6)
         self.assertAlmostEqual(CLIMB_TROT_GAIT_SYNC_WEIGHT, 0.80, places=6)
-        self.assertAlmostEqual(CLIMB_TROT_GAIT_SYNC_STD, 0.10, places=6)
+        self.assertAlmostEqual(CLIMB_TROT_GAIT_SYNC_STD, 0.030, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_TROT_GAIT_SYNC_STD, 0.045, places=6)
         self.assertAlmostEqual(CLIMB_TROT_GAIT_SYNC_MAX_ERR_S, 0.20, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_TROT_GAIT_SCALE, 1.25, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_TROT_GAIT_SCALE, 1.50, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_UP_TROT_GAIT_SCALE, 0.80, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_DEADBAND_RAD, 0.42, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD, 0.65, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_JOINT_EXCESS_DEADBAND_RAD, 0.45, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD, 0.75, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_JOINT_EXCESS_DEADBAND_RAD, 0.75, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_EXCESS_L2_WEIGHT, -1.5, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_JOINT_L2_WEIGHT, -0.05, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_JOINT_L2_SCALE, 0.15, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_WEIGHT, 3.0, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S, 0.20, places=6)
         self.assertAlmostEqual(CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S, 0.28, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_FEET_AIR_TIME_SCALE, 0.40, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_FEET_AIR_TIME_THRESHOLD_S, 0.12, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_FEET_AIR_TIME_MAX_S, 0.22, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_FEET_AIR_TIME_SCALE, 0.45, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_UP_FEET_AIR_TIME_SCALE, 0.25, places=6)
         # Excessive overshoot / waving hacks, dz<0.15m anti-bounce loophole & deadlocking terms stay removed
         for removed in (
             "CLIMB_RATCHET_PROGRESS_WEIGHT",
@@ -429,8 +465,8 @@ class LopeClimbTests(unittest.TestCase):
         self.assertLess(CLIMB_JOINT_POS_WEIGHT, 0.0)
         self.assertGreaterEqual(CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N, 12.0)
         self.assertGreater(CLIMB_LEG_ASCENT_CONTACT_THRESHOLD_N, CLIMB_LEG_UNDESIRED_CONTACT_THRESHOLD_N)
-        self.assertAlmostEqual(CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N, 30.0, places=6)
-        self.assertAlmostEqual(CLIMB_LEG_STAIRS_CONTACT_SCALE, 0.45, places=6)
+        self.assertAlmostEqual(CLIMB_LEG_STAIRS_CONTACT_THRESHOLD_N, 15.0, places=6)
+        self.assertAlmostEqual(CLIMB_LEG_STAIRS_CONTACT_SCALE, 2.0, places=6)
         # Full-climb-zone L1+L2 anti-bounce + anti-strafe + stairs_down anti-hop + strong stair stall
         self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N, 50.0, places=6)
         self.assertAlmostEqual(CLIMB_BASE_ASCENT_CONTACT_SCALE, 0.45, places=6)
@@ -448,9 +484,10 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_JOINT_VEL_EXCESS_WEIGHT, -0.06, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_VZ_WEIGHT, -1.2, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS, 0.10, places=6)
-        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS, 0.55, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS, 0.95, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_UPHILL_DELTA_M, 0.05, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_AIRBORNE_HOP_WEIGHT, -1.5, places=6)
+        self.assertAlmostEqual(CLIMB_STAIRS_UP_AIRBORNE_HOP_SCALE, 0.35, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_CONTACT_THRESHOLD_N, 5.0, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_FLIGHT0_WEIGHT, 1.0, places=6)
         self.assertAlmostEqual(CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT, 0.5, places=6)
@@ -463,7 +500,7 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(CLIMB_WALL_STALL_VZ_SCALE, 1.5, places=6)
         self.assertAlmostEqual(CLIMB_WALL_STALL_WEIGHT, -1.0, places=6)
         self.assertAlmostEqual(CLIMB_STAIR_STALL_MIN_VX_MPS, 0.25, places=6)
-        self.assertAlmostEqual(CLIMB_STAIR_STALL_WEIGHT, -2.0, places=6)
+        self.assertAlmostEqual(CLIMB_STAIR_STALL_WEIGHT, -2.5, places=6)
         self.assertEqual(
             set(CLIMB_TERRAIN_MAX_COMMANDS),
             {"box_ring_up", "stepped_high_platform", "stairs_up", "stairs_down", "flat"},
@@ -650,6 +687,7 @@ class LopeClimbTests(unittest.TestCase):
             abs_progress,
             active_zone,
             anti_dodge_vel,
+            feet_stumble_fn,
             front_sync_l2,
             jvel_excess_l2,
             lateral_dodge_l2,
@@ -664,6 +702,7 @@ class LopeClimbTests(unittest.TestCase):
             stair_stall,
             sd_airborne_hop,
             sd_vz_l2,
+            stairs_pitch_fn,
             summit_pulse,
             trot_gait_sync,
             summit_clean,
@@ -673,8 +712,9 @@ class LopeClimbTests(unittest.TestCase):
             sync_src,
             bh_src,
             pm_src,
+            st_src,
         ) = _load_compute_climb_level_updates()
-        # v5.12: full-ascent 8.0x L1+L2 anti-bounce (0.08 m/s deadband), uphill-aware stair scaling,
+        # v5.14: full-ascent 8.0x L1+L2 anti-bounce, uphill-aware stair scaling, climb-exempt feet_stumble,
         # and ascent-only front-leg sync (no flat approach bleed).
         self.assertIn("env_is_heading_locked(env)", reb_src)
         self.assertIn("_active_climb_zone_mask", reb_src)
@@ -684,7 +724,9 @@ class LopeClimbTests(unittest.TestCase):
         self.assertIn("_active_wall_ascent_mask", sync_src)
         self.assertNotIn("_active_climb_zone_mask", sync_src)
         self.assertIn("_stairs_ascent_descent_masks", bh_src)
+        self.assertIn("stair_target_height", bh_src)
         self.assertIn("_stairs_ascent_descent_masks", pm_src)
+        self.assertIn("_active_climb_zone_mask", st_src)
         # Full-zone 8.0x L1+L2 anti-bounce (deadband=0.08 m/s -> -0.58 yields r=0.50 -> 1.0*0.50 + 2.0*0.25 = 1.00):
         # 0: -0.58 m/s in active climb zone -> 8.0 * 1.0 = 8.0
         # 1: -0.58 m/s on flat approach (outside active zone) -> 1.0
@@ -727,28 +769,90 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(float(fi[2]), 0.0, places=6)
         self.assertAlmostEqual(float(fi[3]), 1.0, places=5)
         self.assertAlmostEqual(float(fi[4]), 0.0, places=6)
-        # v5.13 NVIDIA IsaacLab Spot-style diagonal trot GaitReward ([FR, FL, RR, RL]):
+        # v5.14 sharpened diagonal trot GaitReward ([FR, FL, RR, RL], std=0.030 flat / 0.045 stairs):
         # 0: perfect diagonal trot (FR=RL air 0.16s, FL=RR contact 0.16s) -> 1.0
         # 1: sagittal mirror (FL=RR air 0.16s, FR=RL contact 0.16s) -> 1.0 (mirror invariant!)
-        # 2: broken single-foot drop (only FL contact 0.20s, others air 0.20s) -> < 0.12
-        # 3: zero cmd or wall/uphill masked -> 0.0
+        # 2: 4-foot dragging/shuffling (all contact 0.12s, air 0.0) on flat (std=0.030) -> < 0.03 (crushed!)
+        # 3: paired rabbit-bounding (FR+FL air 0.10s, RR+RL contact 0.10s) on flat -> < 0.08 (crushed!)
+        # 4: realistic 20 cm stair diagonal trot (FR drops 50 ms after RL) on stairs (std=0.045) -> > 0.65
+        # 5: zero cmd -> 0.0
         tg = trot_gait_sync(
             current_air_time=torch.tensor(
-                [[0.16, 0.0, 0.0, 0.16], [0.0, 0.16, 0.16, 0.0], [0.20, 0.0, 0.20, 0.20], [0.16, 0.0, 0.0, 0.16]],
+                [
+                    [0.16, 0.0, 0.0, 0.16],
+                    [0.0, 0.16, 0.16, 0.0],
+                    [0.0, 0.0, 0.0, 0.0],
+                    [0.10, 0.10, 0.0, 0.0],
+                    [0.15, 0.0, 0.0, 0.10],
+                    [0.16, 0.0, 0.0, 0.16],
+                ],
                 dtype=torch.float32,
             ),
             current_contact_time=torch.tensor(
-                [[0.0, 0.16, 0.16, 0.0], [0.16, 0.0, 0.0, 0.16], [0.0, 0.20, 0.0, 0.0], [0.0, 0.16, 0.16, 0.0]],
+                [
+                    [0.0, 0.16, 0.16, 0.0],
+                    [0.16, 0.0, 0.0, 0.16],
+                    [0.12, 0.12, 0.12, 0.12],
+                    [0.0, 0.0, 0.10, 0.10],
+                    [0.0, 0.12, 0.12, 0.0],
+                    [0.0, 0.16, 0.16, 0.0],
+                ],
                 dtype=torch.float32,
             ),
-            cmd_speed=torch.tensor([0.85, 0.85, 0.85, 0.0], dtype=torch.float32),
-            upright_scale=torch.ones(4, dtype=torch.float32),
-            active_mask=torch.tensor([True, True, True, True], dtype=torch.bool),
+            cmd_speed=torch.tensor([0.85, 0.85, 0.85, 0.85, 0.85, 0.0], dtype=torch.float32),
+            upright_scale=torch.ones(6, dtype=torch.float32),
+            active_mask=torch.tensor([True, True, True, True, True, True], dtype=torch.bool),
+            std=torch.tensor([0.030, 0.030, 0.030, 0.030, 0.045, 0.030], dtype=torch.float32),
         )
         self.assertAlmostEqual(float(tg[0]), 1.0, places=6)
         self.assertAlmostEqual(float(tg[1]), 1.0, places=6)
-        self.assertLess(float(tg[2]), 0.12)
-        self.assertAlmostEqual(float(tg[3]), 0.0, places=6)
+        self.assertLess(float(tg[2]), 0.03)
+        self.assertLess(float(tg[3]), 0.08)
+        self.assertGreater(float(tg[4]), 0.65)
+        self.assertAlmostEqual(float(tg[5]), 0.0, places=6)
+        # v5.14 deadband stair pitch guardrail (kills 35-41 deg nose-dive on stairs_down; 0 on walls & flat):
+        # 0: stairs_down calm 12 deg (|gx|=0.21 <= 0.24) -> 0.0
+        # 1: stairs_down 35 deg nose-dive (gx=+0.574) -> (0.574-0.24)^2 = 0.1116
+        # 2: stairs_down reverse 35 deg tail-dive (gx=-0.574) -> identical 0.1116 (fwd/rev symmetric!)
+        # 3: stairs_up brisk 20 deg tilt (|gx|=0.342 <= 0.38) -> 0.0 (zero slowdown on stairs_up!)
+        # 4: stairs_up extreme 36 deg rearing (|gx|=0.58) -> 0.45 * (0.58-0.38)^2 = 0.018
+        # 5: vertical wall 80 deg rearing (both masks False) -> 0.0!
+        sp_g = torch.tensor(
+            [
+                [0.21, 0.0, -0.978],
+                [0.574, 0.0, -0.819],
+                [-0.574, 0.0, -0.819],
+                [-0.342, 0.0, -0.940],
+                [-0.58, 0.0, -0.815],
+                [-0.985, 0.0, -0.174],
+            ],
+            dtype=torch.float32,
+        )
+        sp = stairs_pitch_fn(
+            sp_g,
+            is_eff_up=torch.tensor([False, False, False, True, True, False], dtype=torch.bool),
+            is_eff_down=torch.tensor([True, True, True, False, False, False], dtype=torch.bool),
+        )
+        self.assertAlmostEqual(float(sp[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(sp[1]), (0.574 - 0.24) ** 2, places=5)
+        self.assertAlmostEqual(float(sp[2]), float(sp[1]), places=6)
+        self.assertAlmostEqual(float(sp[3]), 0.0, places=6)
+        self.assertAlmostEqual(float(sp[4]), 0.45 * (0.58 - 0.38) ** 2, places=5)
+        self.assertAlmostEqual(float(sp[5]), 0.0, places=6)
+        # v5.14 climb-zone-exempt feet_stumble (detects horizontal riser strikes on stairs, 0 in active climb zone):
+        # Shape [N, H=2, F=4, 3]:
+        # 0: clean vertical landing (Fx=2, Fz=50) -> 0.0
+        # 1: 2 rear feet hitting 20 cm riser horizontally (Fx=25, Fz=3 -> 25 > 3.5*3) -> 2.0
+        # 2: pushing vertically against climb wall (active_mask=False) -> 0.0!
+        f_hist = torch.zeros((3, 2, 4, 3), dtype=torch.float32)
+        f_hist[0, :, :, 2] = 50.0
+        f_hist[0, :, :, 0] = 2.0
+        f_hist[1, 1, 2:4, 0] = 25.0
+        f_hist[1, 1, 2:4, 2] = 3.0
+        f_hist[2, 1, :, 0] = 60.0
+        f_hist[2, 1, :, 2] = 2.0
+        fs_cnt = feet_stumble_fn(f_hist, torch.tensor([True, True, False], dtype=torch.bool))
+        self.assertEqual(fs_cnt.tolist(), [0.0, 2.0, 0.0])
         # v5.12 flat/summit vertical smoothness (0 on walls/stairs):
         fvz = flat_vz_l2(
             torch.tensor([0.30, 0.50], dtype=torch.float32),
@@ -833,14 +937,14 @@ class LopeClimbTests(unittest.TestCase):
         cmd_u = torch.tensor([[0.85, 0.0], [-0.70, 0.0], [-0.70, 0.0], [0.0, 0.0]], dtype=torch.float32)
         uphill = cmd_uphill_mask(ray_xy, tz_rel, cmd_u)
         self.assertEqual(uphill.tolist(), [False, True, False, False])
-        # v5.10 descent-only stairs_down lin_vel_z guard (0.0 on flat/summit/uphill!):
+        # v5.14 descent-only stairs_down lin_vel_z guard (down_deadband=0.95 allows brisk 0.85 m/s descent without braking):
         # 0: flat bobbing (+0.50, is_stairs_down=False) -> 0.0 (flat trot rhythm untouched!)
-        # 1: stairs_down smooth descent (-0.50 in [-0.55, +0.10]) -> 0.0
+        # 1: stairs_down brisk descent (-0.65 in [-0.95, +0.10]) -> 0.0
         # 2: stairs_down hop (+0.50 > +0.10) -> (0.50-0.10)^2 = 0.16
-        # 3: stairs_down hard drop (-0.95 < -0.55) -> (0.95-0.55)^2 = 0.16
+        # 3: stairs_down free-fall drop (-1.35 < -0.95) -> (1.35-0.95)^2 = 0.16
         # 4: reversing UPHILL on stairs_down (+0.60, is_uphill=True) -> 0.0 (exempt!)
         vz_pen = sd_vz_l2(
-            torch.tensor([0.50, -0.50, 0.50, -0.95, 0.60], dtype=torch.float32),
+            torch.tensor([0.50, -0.65, 0.50, -1.35, 0.60], dtype=torch.float32),
             is_stairs_down=torch.tensor([False, True, True, True, True], dtype=torch.bool),
             is_uphill=torch.tensor([False, False, False, False, True], dtype=torch.bool),
         )
@@ -849,12 +953,12 @@ class LopeClimbTests(unittest.TestCase):
         self.assertAlmostEqual(float(vz_pen[2]), 0.16, places=5)
         self.assertAlmostEqual(float(vz_pen[3]), 0.16, places=5)
         self.assertAlmostEqual(float(vz_pen[4]), 0.0, places=6)
-        # v5.10 stairs_down anti-bounding airborne hop penalty:
+        # v5.14 stair anti-bounding airborne hop penalty (1.0x stairs_down, gentle 0.35x stairs_up; 0 for diagonal trot):
         # 0: clean alternating diagonal trot (FR+RL grounded) -> 0.0
-        # 1: full 4-foot rabbit hop (all 0 N) -> 1.0 + 0.5 + 0.3 = 1.8
-        # 2: paired front drop (FR+FL air, rear grounded) -> 0.5
-        # 3: paired rear air (front grounded, RR+RL air) -> 0.3
-        # 4: reversing uphill on stairs_down (is_uphill=True) -> 0.0
+        # 1: full 4-foot rabbit hop on stairs_down (all 0 N) -> 1.0 + 0.5 + 0.3 = 1.8
+        # 2: paired front drop on stairs_down (FR+FL air, rear grounded) -> 0.5
+        # 3: paired rear air on stairs_down (front grounded, RR+RL air) -> 0.3
+        # 4: reversing uphill double-rear hop with stairs_up_scale=0.35 -> 0.35 * 0.3 = 0.105
         # 5: zero cmd -> 0.0
         f_norm = torch.tensor(
             [
@@ -862,7 +966,7 @@ class LopeClimbTests(unittest.TestCase):
                 [0.0, 0.0, 0.0, 0.0],
                 [0.0, 0.0, 40.0, 40.0],
                 [40.0, 40.0, 0.0, 0.0],
-                [0.0, 0.0, 0.0, 0.0],
+                [40.0, 40.0, 0.0, 0.0],
                 [0.0, 0.0, 0.0, 0.0],
             ],
             dtype=torch.float32,
@@ -872,29 +976,32 @@ class LopeClimbTests(unittest.TestCase):
             is_stairs_down=torch.tensor([True, True, True, True, True, True], dtype=torch.bool),
             is_uphill=torch.tensor([False, False, False, False, True, False], dtype=torch.bool),
             cmd_speed=torch.tensor([0.85, 0.85, 0.85, 0.85, 0.70, 0.0], dtype=torch.float32),
+            stairs_up_scale=0.35,
         )
         self.assertAlmostEqual(float(hop_pen[0]), 0.0, places=6)
         self.assertAlmostEqual(float(hop_pen[1]), 1.8, places=5)
         self.assertAlmostEqual(float(hop_pen[2]), 0.5, places=5)
         self.assertAlmostEqual(float(hop_pen[3]), 0.3, places=5)
-        self.assertAlmostEqual(float(hop_pen[4]), 0.0, places=6)
+        self.assertAlmostEqual(float(hop_pen[4]), 0.105, places=5)
         self.assertAlmostEqual(float(hop_pen[5]), 0.0, places=6)
-        # v5.12 sweet-spot flat/summit feet_air_time (threshold=0.20s, max=0.28s):
-        # 0: choppy 3.3 Hz shuffle touchdown (air=0.16s < 0.20s) -> -0.04
-        # 1: light 2.4 Hz trot touchdown (air=0.24s) -> +0.04
-        # 2: slow leg hanging (air=0.80s, clamped at 0.28s) -> +0.08
-        # 3: on stairs/wall (active_mask=False) -> 0.0
+        # v5.14 per-env flat (0.20-0.28s) vs stair (0.12-0.22s) feet_air_time:
+        # 0: choppy flat shuffle (air=0.16s < 0.20s) -> -0.04
+        # 1: light flat trot (air=0.24s in 0.20-0.28s) -> +0.04
+        # 2: brisk stair step (air=0.16s in 0.12-0.22s) -> +0.04 (positive on stairs instead of penalty!)
+        # 3: wall climb (active_mask=False) -> 0.0
         # 4: zero command (cmd_speed=0.0) -> 0.0
         at_rew = flat_air_time(
             first_contact=torch.tensor([[1, 0, 0, 0]] * 5, dtype=torch.float32),
-            last_air_time=torch.tensor([[0.16, 0, 0, 0], [0.24, 0, 0, 0], [0.80, 0, 0, 0], [0.24, 0, 0, 0], [0.24, 0, 0, 0]], dtype=torch.float32),
+            last_air_time=torch.tensor([[0.16, 0, 0, 0], [0.24, 0, 0, 0], [0.16, 0, 0, 0], [0.24, 0, 0, 0], [0.24, 0, 0, 0]], dtype=torch.float32),
             cmd_speed=torch.tensor([0.80, 0.80, 0.80, 0.80, 0.0], dtype=torch.float32),
             upright_scale=torch.ones(5, dtype=torch.float32),
             active_mask=torch.tensor([True, True, True, False, True], dtype=torch.bool),
+            threshold_s=torch.tensor([0.20, 0.20, 0.12, 0.20, 0.20], dtype=torch.float32),
+            max_air_time_s=torch.tensor([0.28, 0.28, 0.22, 0.28, 0.28], dtype=torch.float32),
         )
         self.assertAlmostEqual(float(at_rew[0]), -0.04, places=5)
         self.assertAlmostEqual(float(at_rew[1]), 0.04, places=5)
-        self.assertAlmostEqual(float(at_rew[2]), 0.08, places=5)
+        self.assertAlmostEqual(float(at_rew[2]), 0.04, places=5)
         self.assertAlmostEqual(float(at_rew[3]), 0.0, places=6)
         self.assertAlmostEqual(float(at_rew[4]), 0.0, places=6)
         # v5.10 stair stall penalty (breaks -0.70 reverse freeze without penalizing compliance or zero stop):

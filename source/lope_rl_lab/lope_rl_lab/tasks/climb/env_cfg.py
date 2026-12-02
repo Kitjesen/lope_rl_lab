@@ -76,9 +76,13 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_REBOUND_L1_WEIGHT,
     CLIMB_REBOUND_L2_WEIGHT,
     CLIMB_REBOUND_WEIGHT,
+    CLIMB_STAIR_FEET_STUMBLE_FORCE_RATIO,
+    CLIMB_STAIR_FEET_STUMBLE_MIN_XY_N,
+    CLIMB_STAIR_FEET_STUMBLE_WEIGHT,
     CLIMB_STAIR_STALL_MIN_VX_MPS,
     CLIMB_STAIR_STALL_WEIGHT,
     CLIMB_STAIRS_BASE_HEIGHT_SCALE,
+    CLIMB_STAIRS_BASE_HEIGHT_TARGET_M,
     CLIMB_STAIRS_DOWN_AIRBORNE_HOP_WEIGHT,
     CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE,
     CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT,
@@ -91,15 +95,25 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_DOWN_FOOT_IMPACT_THRESHOLD_N,
     CLIMB_STAIRS_DOWN_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE,
+    CLIMB_STAIRS_DOWN_PITCH_DEADBAND_SIN,
     CLIMB_STAIRS_DOWN_TROT_GAIT_SCALE,
     CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
     CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS,
     CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS,
     CLIMB_STAIRS_DOWN_VZ_WEIGHT,
+    CLIMB_STAIRS_FEET_AIR_TIME_MAX_S,
+    CLIMB_STAIRS_FEET_AIR_TIME_THRESHOLD_S,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_JOINT_EXCESS_DEADBAND_RAD,
     CLIMB_STAIRS_JOINT_L2_SCALE,
+    CLIMB_STAIRS_PITCH_WEIGHT,
+    CLIMB_STAIRS_TROT_GAIT_SYNC_STD,
+    CLIMB_STAIRS_UP_AIRBORNE_HOP_SCALE,
+    CLIMB_STAIRS_UP_FEET_AIR_TIME_SCALE,
     CLIMB_STAIRS_UP_PAIR_MEAN_SCALE,
+    CLIMB_STAIRS_UP_PITCH_DEADBAND_SIN,
+    CLIMB_STAIRS_UP_PITCH_SCALE,
+    CLIMB_STAIRS_UP_TROT_GAIT_SCALE,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TERRAIN,
     CLIMB_TRACK_LIN_WEIGHT,
@@ -116,6 +130,7 @@ from lope_rl_lab.tasks.climb.config import (
 from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
 from lope_rl_lab.tasks.climb.mdp.rewards import (
     body_roll_l2,
+    climb_aware_feet_stumble,
     climb_aware_undesired_contacts,
     climb_front_leg_sync_l2,
     climb_height_progress,
@@ -137,6 +152,7 @@ from lope_rl_lab.tasks.climb.mdp.rewards import (
     stair_stall_penalty,
     stairs_down_airborne_hop_penalty,
     stairs_down_lin_vel_z_l2,
+    stairs_pitch_l2,
     track_lin_vel_xy_anti_dodge,
 )
 from lope_rl_lab.tasks.climb.terrain_cfg import LopeTerrainImporterCfg, climb_terrain_cfg
@@ -225,11 +241,24 @@ class ClimbRewardsCfg:
         weight=CLIMB_FLAT_OR_SUMMIT_ORIENT_WEIGHT,
         params={"asset_cfg": ROBOT},
     )
+    stairs_pitch_l2 = RewardTermCfg(
+        func=stairs_pitch_l2,
+        weight=CLIMB_STAIRS_PITCH_WEIGHT,
+        params={
+            "asset_cfg": ROBOT,
+            "command_name": "base_velocity",
+            "sensor_cfg": HEIGHT_SENSOR,
+            "up_deadband_sin": CLIMB_STAIRS_UP_PITCH_DEADBAND_SIN,
+            "down_deadband_sin": CLIMB_STAIRS_DOWN_PITCH_DEADBAND_SIN,
+            "up_scale": CLIMB_STAIRS_UP_PITCH_SCALE,
+        },
+    )
     flat_or_summit_base_height_l2 = RewardTermCfg(
         func=flat_or_summit_base_height_l2,
         weight=CLIMB_FLAT_OR_SUMMIT_HEIGHT_WEIGHT,
         params={
             "target_height": CLIMB_BASE_HEIGHT_TARGET_M,
+            "stair_target_height": CLIMB_STAIRS_BASE_HEIGHT_TARGET_M,
             "asset_cfg": ROBOT,
             "sensor_cfg": HEIGHT_SENSOR,
             "x_range": HEIGHT_SCAN_X,
@@ -302,7 +331,10 @@ class ClimbRewardsCfg:
             "height_sensor_cfg": HEIGHT_SENSOR,
             "threshold_s": CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
             "max_air_time_s": CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
+            "stair_threshold_s": CLIMB_STAIRS_FEET_AIR_TIME_THRESHOLD_S,
+            "stair_max_air_time_s": CLIMB_STAIRS_FEET_AIR_TIME_MAX_S,
             "stairs_down_scale": CLIMB_STAIRS_DOWN_FEET_AIR_TIME_SCALE,
+            "stairs_up_scale": CLIMB_STAIRS_UP_FEET_AIR_TIME_SCALE,
         },
     )
     trot_gait_sync = RewardTermCfg(
@@ -314,8 +346,10 @@ class ClimbRewardsCfg:
             "asset_cfg": ROBOT,
             "height_sensor_cfg": HEIGHT_SENSOR,
             "std": CLIMB_TROT_GAIT_SYNC_STD,
+            "stair_std": CLIMB_STAIRS_TROT_GAIT_SYNC_STD,
             "max_err_s": CLIMB_TROT_GAIT_SYNC_MAX_ERR_S,
             "stairs_down_scale": CLIMB_STAIRS_DOWN_TROT_GAIT_SCALE,
+            "stairs_up_scale": CLIMB_STAIRS_UP_TROT_GAIT_SCALE,
         },
     )
     flat_or_summit_foot_impact_l2 = RewardTermCfg(
@@ -336,6 +370,17 @@ class ClimbRewardsCfg:
         func=feet_slide,
         weight=CLIMB_FEET_SLIDE_WEIGHT,
         params={"sensor_cfg": FOOT_CONTACTS, "asset_cfg": FEET},
+    )
+    feet_stumble = RewardTermCfg(
+        func=climb_aware_feet_stumble,
+        weight=CLIMB_STAIR_FEET_STUMBLE_WEIGHT,
+        params={
+            "sensor_cfg": FOOT_CONTACTS,
+            "asset_cfg": ROBOT,
+            "height_sensor_cfg": HEIGHT_SENSOR,
+            "force_ratio": CLIMB_STAIR_FEET_STUMBLE_FORCE_RATIO,
+            "min_xy_force": CLIMB_STAIR_FEET_STUMBLE_MIN_XY_N,
+        },
     )
     leg_undesired_contacts = RewardTermCfg(
         func=climb_aware_undesired_contacts,
@@ -413,6 +458,7 @@ class ClimbRewardsCfg:
             "both_front_weight": CLIMB_STAIRS_DOWN_BOTH_FRONT_AIR_WEIGHT,
             "both_rear_weight": CLIMB_STAIRS_DOWN_BOTH_REAR_AIR_WEIGHT,
             "uphill_delta_m": CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
+            "stairs_up_scale": CLIMB_STAIRS_UP_AIRBORNE_HOP_SCALE,
         },
     )
     climb_lateral_dodge_penalty = RewardTermCfg(
@@ -539,7 +585,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p13_pure_blind_trot_stairs_silky_climb_10_70cm"
+    lope_terrain_schema: str = "lope_climb_v5p14_pure_blind_level_trot_stairs_bidir_10_70cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):
