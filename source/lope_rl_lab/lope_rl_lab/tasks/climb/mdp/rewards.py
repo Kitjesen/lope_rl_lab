@@ -1,4 +1,4 @@
-"""Blind-climb guidance, natural trot posture locks, alternating stairs_down & bidirectional stair stall rewards."""
+"""Blind-climb guidance, proud long-stride pair-mean posture locks, full-ascent L1+L2 anti-bounce & bidirectional stairs."""
 from __future__ import annotations
 
 import torch
@@ -6,13 +6,15 @@ from go2_rl_lab.tasks.mixed.mdp import rewards as go2_rewards
 from go2_rl_lab.utils.height_scan import ray_caster_height_scan
 from isaaclab.managers import SceneEntityCfg
 
-from lope_rl_lab.assets.lope_cfg import BASE_HEIGHT_TARGET_M, STANDING_HEIGHT_M
+from lope_rl_lab.assets.lope_cfg import STANDING_HEIGHT_M
 from lope_rl_lab.tasks.climb.config import (
     CLIMB_ACTIVE_ZONE_DZ_M,
+    CLIMB_ACTIVE_ZONE_REBOUND_SCALE,
     CLIMB_ACTIVE_ZONE_SCAN_REAR_X_M,
     CLIMB_ACTIVE_ZONE_SCAN_X_M,
     CLIMB_ACTIVE_ZONE_SCAN_Y_M,
     CLIMB_ACTIVE_ZONE_SPAN_M,
+    CLIMB_BASE_HEIGHT_TARGET_M,
     CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
     CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
     CLIMB_FRONT_SYNC_DEADBAND_RAD,
@@ -24,6 +26,8 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_ON_SUMMIT_HEIGHT_STD,
     CLIMB_ON_SUMMIT_TILT_STD,
     CLIMB_REBOUND_DEADBAND_MPS,
+    CLIMB_REBOUND_L1_WEIGHT,
+    CLIMB_REBOUND_L2_WEIGHT,
     CLIMB_STAIR_STALL_MIN_VX_MPS,
     CLIMB_STAIRS_BASE_HEIGHT_SCALE,
     CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE,
@@ -32,17 +36,17 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_DOWN_CONTACT_THRESHOLD_N,
     CLIMB_STAIRS_DOWN_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_DOWN_FLIGHT0_WEIGHT,
+    CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE,
     CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
     CLIMB_STAIRS_DOWN_VZ_DOWN_DEADBAND_MPS,
     CLIMB_STAIRS_DOWN_VZ_UP_DEADBAND_MPS,
     CLIMB_STAIRS_FEET_REGULATION_SCALE,
     CLIMB_STAIRS_PROGRESS_MAX_M,
     CLIMB_STAIRS_PROGRESS_SCALE,
+    CLIMB_STAIRS_UP_PAIR_MEAN_SCALE,
     CLIMB_SUMMIT_CLEARANCE_M,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
     CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT,
-    CLIMB_WALL_BASE_REBOUND_MAX_DZ_M,
-    CLIMB_WALL_BASE_REBOUND_SCALE,
     CLIMB_WALL_STALL_MIN_DZ_M,
     CLIMB_WALL_STALL_MIN_VX_MPS,
 )
@@ -228,11 +232,7 @@ def compute_commanded_uphill_mask(
     uphill_delta_m: float = CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
     min_cmd_mps: float = 0.10,
 ):
-    """Pure tensor helper: True when terrain ahead along the body-frame commanded direction is higher than under belly.
-
-    ``ray_xy`` has shape ``(R, 2)`` (yaw-aligned body-frame ray XY coordinates).
-    ``terrain_z_rel`` has shape ``(N, R)`` where larger values mean HIGHER terrain (i.e. ``-height_scan``).
-    """
+    """Pure tensor helper: True when terrain ahead along body-frame commanded direction is higher than under belly."""
     cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
     safe_speed = torch.clamp(cmd_speed, min=1.0e-6)
     ux = (cmd_xy[:, 0] / safe_speed).unsqueeze(1)
@@ -274,10 +274,26 @@ def _is_commanded_uphill(
             starts = starts[0]
         ray_xy = starts[:, :2].clone()
         env._lope_climb_ray_xy = ray_xy
-    # ray_caster_height_scan returns z_sensor - z_terrain, so negating yields relative terrain elevation.
     terrain_z_rel = -ray_caster_height_scan(env, scfg, offset=0.0)
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     return compute_commanded_uphill_mask(ray_xy, terrain_z_rel, cmd_xy, uphill_delta_m=uphill_delta_m)
+
+
+def _stairs_ascent_descent_masks(
+    env,
+    command_name: str = "base_velocity",
+    sensor_cfg=None,
+    uphill_delta_m: float = CLIMB_STAIRS_DOWN_UPHILL_DELTA_M,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Split stair tiles into effective ascending (stairs_up OR uphill reverse on stairs_down) vs downhill descent."""
+    is_su = env_is_stairs_up(env)
+    is_sd = env_is_stairs_down(env)
+    is_uphill_sd = is_sd & _is_commanded_uphill(
+        env, command_name=command_name, sensor_cfg=sensor_cfg, uphill_delta_m=uphill_delta_m
+    )
+    eff_up = is_su | is_uphill_sd
+    eff_down = is_sd & (~is_uphill_sd)
+    return eff_up, eff_down
 
 
 def _summit_velocity_gate(env, command_name: str = "base_velocity", std: float = TRACK_LIN_STD, asset_cfg=None) -> torch.Tensor:
@@ -386,13 +402,13 @@ def compute_on_summit_clean(
     target_h,
     is_climb,
     gravity_b,
-    target_height: float = BASE_HEIGHT_TARGET_M,
+    target_height: float = CLIMB_BASE_HEIGHT_TARGET_M,
     clearance_m: float = CLIMB_SUMMIT_CLEARANCE_M,
     tilt_std: float = CLIMB_ON_SUMMIT_TILT_STD,
     height_std: float = CLIMB_ON_SUMMIT_HEIGHT_STD,
     vel_gate=None,
 ):
-    """Pure tensor helper: posture- and velocity-gated summit reward (requires clean dog trot when moving)."""
+    """Pure tensor helper: posture- and velocity-gated summit reward (requires proud dog trot when moving)."""
     on_summit = is_climb & (root_z >= origin_z + target_h + float(clearance_m)) & ((-gravity_b[:, 2]) > 0.5)
     tilt_sq = torch.sum(torch.square(gravity_b[:, :2]), dim=1)
     rel_height = root_z - (origin_z + target_h)
@@ -408,10 +424,10 @@ def compute_on_summit_clean(
 def on_summit_clean(
     env,
     asset_cfg,
-    target_height: float = BASE_HEIGHT_TARGET_M,
+    target_height: float = CLIMB_BASE_HEIGHT_TARGET_M,
     command_name: str = "base_velocity",
 ) -> torch.Tensor:
-    """Reward trotting cleanly on top of the climbed platform in nominal dog posture (blocks freezing)."""
+    """Reward trotting cleanly on top of the climbed platform in proud dog posture (blocks freezing)."""
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
     robot = env.scene[asset_cfg.name]
@@ -475,8 +491,9 @@ def flat_or_summit_base_height_l2(
     y_range,
     stair_up_scale: float = CLIMB_STAIRS_BASE_HEIGHT_SCALE,
     stair_down_scale: float = CLIMB_STAIRS_DOWN_BASE_HEIGHT_SCALE,
+    command_name: str = "base_velocity",
 ) -> torch.Tensor:
-    """Strict base height on flat/approach/summit, firmer on stairs_down (0.70x), softer on stairs_up (0.30x), 0 in wall zone."""
+    """Strict base height on flat/summit, firmer on downhill stairs (0.70x), softer on uphill stairs (0.30x), 0 in wall zone."""
     penalty = go2_rewards.base_height_l2(
         env,
         target_height=target_height,
@@ -486,8 +503,9 @@ def flat_or_summit_base_height_l2(
         y_range=y_range,
     )
     in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
-    scaled = torch.where(env_is_stairs_up(env), penalty * float(stair_up_scale), penalty)
-    scaled = torch.where(env_is_stairs_down(env), penalty * float(stair_down_scale), scaled)
+    eff_up, eff_down = _stairs_ascent_descent_masks(env, command_name=command_name, sensor_cfg=sensor_cfg)
+    scaled = torch.where(eff_up, penalty * float(stair_up_scale), penalty)
+    scaled = torch.where(eff_down, penalty * float(stair_down_scale), scaled)
     return torch.where(in_climb_zone, torch.zeros_like(scaled), scaled)
 
 
@@ -500,8 +518,9 @@ def flat_or_summit_feet_regulation(
     y_range,
     stair_up_scale: float = CLIMB_STAIRS_FEET_REGULATION_SCALE,
     stair_down_scale: float = CLIMB_STAIRS_DOWN_FEET_REGULATION_SCALE,
+    command_name: str = "base_velocity",
 ) -> torch.Tensor:
-    """Enforce symmetric foot clearance on flat/summit, firmer on stairs_down (0.60x), locomotion-level on stairs_up (0.20x)."""
+    """Enforce clean foot clearance on flat/summit, firmer on downhill stairs (0.60x), relaxed on uphill stairs (0.20x)."""
     penalty = go2_rewards.feet_regulation(
         env,
         base_height_target=base_height_target,
@@ -511,8 +530,9 @@ def flat_or_summit_feet_regulation(
         y_range=y_range,
     )
     in_climb_zone = _active_climb_zone_mask(env, sensor_cfg=sensor_cfg)
-    scaled = torch.where(env_is_stairs_up(env), penalty * float(stair_up_scale), penalty)
-    scaled = torch.where(env_is_stairs_down(env), penalty * float(stair_down_scale), scaled)
+    eff_up, eff_down = _stairs_ascent_descent_masks(env, command_name=command_name, sensor_cfg=sensor_cfg)
+    scaled = torch.where(eff_up, penalty * float(stair_up_scale), penalty)
+    scaled = torch.where(eff_down, penalty * float(stair_down_scale), scaled)
     return torch.where(in_climb_zone, torch.zeros_like(scaled), scaled)
 
 
@@ -526,7 +546,7 @@ def compute_flat_or_summit_feet_air_time(
     max_air_time_s: float = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
     min_cmd_mps: float = 0.15,
 ):
-    """Pure tensor helper: clamped feet air-time reward on flat/approach/summit to discourage choppy 4.4 Hz shuffling."""
+    """Pure tensor helper: clamped feet air-time reward on flat/approach/summit to drive long 2.2-2.6 Hz strides."""
     clamped_air = torch.clamp(last_air_time, min=0.0, max=float(max_air_time_s))
     reward = torch.sum((clamped_air - float(threshold_s)) * first_contact.to(clamped_air.dtype), dim=1)
     active = active_mask & (cmd_speed > float(min_cmd_mps))
@@ -541,7 +561,7 @@ def flat_or_summit_feet_air_time(
     threshold_s: float = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_THRESHOLD_S,
     max_air_time_s: float = CLIMB_FLAT_OR_SUMMIT_FEET_AIR_TIME_MAX_S,
 ) -> torch.Tensor:
-    """Reward crisp rhythmic diagonal trot stride length on flat/approach/summit; strictly 0.0 on walls & stairs."""
+    """Reward crisp long-stride diagonal trotting on flat/approach/summit; strictly 0.0 on walls & stairs."""
     sensor = env.scene[sensor_cfg.name]
     first_contact = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids]
     last_air_time = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
@@ -562,6 +582,49 @@ def flat_or_summit_feet_air_time(
     )
 
 
+def compute_pair_mean_posture_l2(tc_pair_dev):
+    """Pure tensor helper: stride-amplitude-invariant pair-mean static posture lock.
+
+    ``tc_pair_dev`` has 8 columns in exact order:
+    ``[fr_thigh, fl_thigh, rr_thigh, rl_thigh, fr_calf, fl_calf, rr_calf, rl_calf]``
+    relative to ``default_joint_pos``. Because Lope's left thigh/calf URDF axes are negated
+    relative to right axes:
+    - Physical pair-mean offset is ``0.5 * (dq_right - dq_left)``.
+    - During ANY symmetric anti-phase diagonal trot (``dq_right == dq_left == +/-A`` in URDF coords),
+      the physical pair-mean is IDENTICALLY ``0.0`` regardless of stride amplitude ``A``.
+    - Static front-vs-rear skew, hunched rear calves, and paired rabbit-bounding all yield large
+      positive penalties while uniform 4-leg height extension (``m_fc == m_rc``) stays free.
+    """
+    m_ft = 0.5 * (tc_pair_dev[:, 0] - tc_pair_dev[:, 1])
+    m_rt = 0.5 * (tc_pair_dev[:, 2] - tc_pair_dev[:, 3])
+    m_fc = 0.5 * (tc_pair_dev[:, 4] - tc_pair_dev[:, 5])
+    m_rc = 0.5 * (tc_pair_dev[:, 6] - tc_pair_dev[:, 7])
+    return (
+        torch.square(m_ft - m_rt)
+        + torch.square(m_fc - m_rc)
+        + 0.5 * (torch.square(m_ft) + torch.square(m_rt))
+    )
+
+
+def flat_or_summit_pair_mean_posture_l2(
+    env,
+    asset_cfg,
+    stair_up_scale: float = CLIMB_STAIRS_UP_PAIR_MEAN_SCALE,
+    stair_down_scale: float = CLIMB_STAIRS_DOWN_PAIR_MEAN_SCALE,
+    command_name: str = "base_velocity",
+    sensor_cfg=None,
+) -> torch.Tensor:
+    """Lock symmetric front/rear leg geometry & anti-phase trot without shrinking stride amplitude."""
+    robot = env.scene[asset_cfg.name]
+    tc_dev = (tensor(robot.data.joint_pos) - tensor(robot.data.default_joint_pos))[:, asset_cfg.joint_ids]
+    penalty = compute_pair_mean_posture_l2(tc_dev)
+    eff_up, eff_down = _stairs_ascent_descent_masks(env, command_name=command_name, sensor_cfg=sensor_cfg)
+    scaled = torch.where(eff_up, penalty * float(stair_up_scale), penalty)
+    scaled = torch.where(eff_down, penalty * float(stair_down_scale), scaled)
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
+    return torch.where(in_climb_zone, torch.zeros_like(scaled), scaled)
+
+
 def compute_deadband_joint_deviation_l2(joint_dev, deadband_rad: float = 0.0):
     """Pure tensor helper: sum of squared joint deviation beyond a symmetric trotting deadband."""
     if isinstance(deadband_rad, torch.Tensor):
@@ -580,22 +643,25 @@ def flat_or_summit_joint_deviation_l2(
     stair_up_deadband_rad: float | None = None,
     stair_down_deadband_rad: float | None = None,
     stair_scale: float | None = None,
+    command_name: str = "base_velocity",
+    sensor_cfg=None,
 ) -> torch.Tensor:
-    """Lock symmetric natural dog legs on flat/approach/summit, relaxed on stairs, 0 in active wall zone."""
+    """Guardrail extreme joint deviations on flat/approach/summit & stairs (uphill-aware), 0 in active wall zone."""
     robot = env.scene[asset_cfg.name]
     joint_dev = (tensor(robot.data.joint_pos) - tensor(robot.data.default_joint_pos))[:, asset_cfg.joint_ids]
     if stair_up_deadband_rad is not None or stair_down_deadband_rad is not None:
+        eff_up, eff_down = _stairs_ascent_descent_masks(env, command_name=command_name, sensor_cfg=sensor_cfg)
         db = torch.full((env.num_envs,), float(deadband_rad), dtype=joint_dev.dtype, device=joint_dev.device)
         if stair_up_deadband_rad is not None:
-            db = torch.where(env_is_stairs_up(env), torch.full_like(db, float(stair_up_deadband_rad)), db)
+            db = torch.where(eff_up, torch.full_like(db, float(stair_up_deadband_rad)), db)
         if stair_down_deadband_rad is not None:
-            db = torch.where(env_is_stairs_down(env), torch.full_like(db, float(stair_down_deadband_rad)), db)
+            db = torch.where(eff_down, torch.full_like(db, float(stair_down_deadband_rad)), db)
         penalty = compute_deadband_joint_deviation_l2(joint_dev, deadband_rad=db)
     else:
         penalty = compute_deadband_joint_deviation_l2(joint_dev, deadband_rad=deadband_rad)
     if stair_scale is not None:
         penalty = torch.where(env_is_stairs(env), penalty * float(stair_scale), penalty)
-    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
+    in_climb_zone = _active_climb_zone_mask(env, asset_cfg=asset_cfg, sensor_cfg=sensor_cfg)
     return torch.where(in_climb_zone, torch.zeros_like(penalty), penalty)
 
 
@@ -623,12 +689,15 @@ def compute_climb_rebound_l2(
     min_cmd_mps: float = 0.20,
     wall_base_mask=None,
     wall_base_scale: float = 1.0,
+    l1_weight: float = CLIMB_REBOUND_L1_WEIGHT,
+    l2_weight: float = CLIMB_REBOUND_L2_WEIGHT,
 ):
-    """Pure tensor helper: squared backward recoil speed against commanded direction, boosted at wall base."""
+    """Pure tensor helper: L1+L2 backward recoil penalty against commanded direction, boosted across entire wall ascent."""
     v_along, _, cmd_speed = _commanded_frame_speeds_w(lin_vel_w, cmd_xy, desired_yaw)
     rebound = torch.clamp(-v_along - float(deadband_mps), min=0.0)
+    raw = float(l1_weight) * rebound + float(l2_weight) * torch.square(rebound)
     active = in_climb_zone & (cmd_speed > float(min_cmd_mps))
-    pen = torch.where(active, torch.square(rebound), torch.zeros_like(rebound))
+    pen = torch.where(active, raw, torch.zeros_like(rebound))
     if wall_base_mask is not None and float(wall_base_scale) != 1.0:
         pen = torch.where(wall_base_mask, pen * float(wall_base_scale), pen)
     return pen
@@ -639,28 +708,28 @@ def climb_rebound_penalty(
     command_name: str = "base_velocity",
     asset_cfg=None,
     deadband_mps: float = CLIMB_REBOUND_DEADBAND_MPS,
-    wall_base_scale: float = CLIMB_WALL_BASE_REBOUND_SCALE,
-    wall_base_max_dz_m: float = CLIMB_WALL_BASE_REBOUND_MAX_DZ_M,
+    active_zone_scale: float = CLIMB_ACTIVE_ZONE_REBOUND_SCALE,
+    l1_weight: float = CLIMB_REBOUND_L1_WEIGHT,
+    l2_weight: float = CLIMB_REBOUND_L2_WEIGHT,
 ) -> torch.Tensor:
-    """Penalize reversing against command on climb/stairs tiles, boosted 4.5x right at wall base pre-lift."""
+    """Penalize reversing against command on climb/stairs tiles, boosted 5.0x throughout the entire active wall ascent."""
     robot_name = asset_cfg.name if asset_cfg is not None else "robot"
     robot = env.scene[robot_name]
     cmd = env.command_manager.get_term(command_name)
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     lin_vel_w = tensor(robot.data.root_lin_vel_w)
     heading_locked = env_is_heading_locked(env)
-    root_z = tensor(robot.data.root_pos_w)[:, 2]
-    origin_z = env.scene.env_origins[:, 2]
-    dz = root_z - (origin_z + STANDING_HEIGHT_M)
-    wall_base_mask = _active_climb_zone_mask(env, asset_cfg=asset_cfg) & (dz < float(wall_base_max_dz_m))
+    active_climb_mask = _active_climb_zone_mask(env, asset_cfg=asset_cfg)
     return compute_climb_rebound_l2(
         lin_vel_w,
         cmd_xy,
         cmd.desired_yaw,
         heading_locked,
         deadband_mps=deadband_mps,
-        wall_base_mask=wall_base_mask,
-        wall_base_scale=wall_base_scale,
+        wall_base_mask=active_climb_mask,
+        wall_base_scale=active_zone_scale,
+        l1_weight=l1_weight,
+        l2_weight=l2_weight,
     )
 
 
@@ -669,12 +738,7 @@ def compute_climb_front_leg_sync_l2(
     actively_lifting,
     deadband_rad: float = CLIMB_FRONT_SYNC_DEADBAND_RAD,
 ):
-    """Pure tensor helper: bilateral front-leg thigh/calf sync penalty strictly during upward wall lift.
-
-    ``front_tc_pos`` has columns ``[fr_thigh, fl_thigh, fr_calf, fl_calf]``. Because Lope's
-    left/right URDF pitch axes have opposite signs, synchronized front-leg reach satisfies
-    ``q_fr + q_fl == 0``. Strictly 0.0 on flat approach floor, summit, and stairs so diagonal trot is untouched.
-    """
+    """Pure tensor helper: bilateral front-leg thigh/calf sync penalty strictly during upward wall lift."""
     diff_thigh = torch.abs(front_tc_pos[:, 0] + front_tc_pos[:, 1])
     diff_calf = torch.abs(front_tc_pos[:, 2] + front_tc_pos[:, 3])
     ex_thigh = torch.clamp(diff_thigh - float(deadband_rad), min=0.0)
@@ -770,12 +834,7 @@ def compute_stairs_down_airborne_hop(
     both_rear_weight: float = CLIMB_STAIRS_DOWN_BOTH_REAR_AIR_WEIGHT,
     min_cmd_mps: float = 0.10,
 ):
-    """Pure tensor helper: penalize paired rabbit-bounding & full airborne drops during stairs_down descent.
-
-    ``foot_contact_forces_norm`` has columns ``[FR, FL, RR, RL]``. Clean alternating diagonal trot
-    keeps at least one front foot and one rear foot grounded (0.0 penalty), while paired bounding
-    (``both_front_air``, ``both_rear_air``, ``flight0``) pays a strong direct penalty.
-    """
+    """Pure tensor helper: penalize paired rabbit-bounding & full airborne drops during stairs_down descent."""
     on_ground = foot_contact_forces_norm > float(contact_threshold_n)
     dtype = foot_contact_forces_norm.dtype
     flight0 = (~on_ground.any(dim=1)).to(dtype)
@@ -948,6 +1007,7 @@ __all__ = [
     "compute_deadband_joint_deviation_l2",
     "compute_flat_or_summit_feet_air_time",
     "compute_on_summit_clean",
+    "compute_pair_mean_posture_l2",
     "compute_stair_stall",
     "compute_stairs_down_airborne_hop",
     "compute_stairs_down_lin_vel_z_l2",
@@ -962,6 +1022,7 @@ __all__ = [
     "flat_or_summit_feet_regulation",
     "flat_or_summit_joint_deviation_l2",
     "flat_or_summit_orientation_l2",
+    "flat_or_summit_pair_mean_posture_l2",
     "on_summit_clean",
     "stair_stall_penalty",
     "stairs_down_airborne_hop_penalty",
