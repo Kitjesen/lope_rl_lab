@@ -1,4 +1,4 @@
-"""Elevation-based curriculum for Lope high-platform climbing (15 cm -> 85 cm)."""
+"""Elevation-based curriculum for Lope high-platform climbing (10 cm -> 70 cm) & GB stairs (5 cm -> 25 cm)."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -11,8 +11,9 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_DEMOTE_HEIGHT_RATIO,
     CLIMB_HEIGHT_RANGE_M,
     CLIMB_PROMOTE_HEIGHT_RATIO,
+    CLIMB_STAIRS_PROMOTE_DISTANCE_M,
 )
-from lope_rl_lab.tasks.climb.mdp.rewards import env_target_climb_height
+from lope_rl_lab.tasks.climb.mdp.rewards import env_is_stairs, env_target_climb_height
 from lope_rl_lab.tasks.climb.terrain_cfg import climb_level_height_m
 from lope_rl_lab.tasks.locomotion.mdp.curriculums import compute_terrain_level_updates
 
@@ -32,8 +33,10 @@ def compute_climb_level_updates(
     promote_ratio: float = CLIMB_PROMOTE_HEIGHT_RATIO,
     demote_ratio: float = CLIMB_DEMOTE_HEIGHT_RATIO,
     min_commanded_distance: float = 1.0,
+    is_stairs_tile=None,
+    stairs_promote_distance: float = CLIMB_STAIRS_PROMOTE_DISTANCE_M,
 ):
-    """Promote climb tiles on genuine ascent (>= 85% H without flip); demote on flip or < 40% H."""
+    """Promote climb tiles on >=85% H ascent, stairs on >3.6 m (~10 steps), and flat on >half-tile."""
     flat_up, flat_down = compute_terrain_level_updates(
         maximum_distance=maximum_distance,
         terrain_length=terrain_length,
@@ -48,13 +51,27 @@ def compute_climb_level_updates(
     )
     climb_down = (terminated | stalled_low) & (~climb_up)
 
-    move_up = (is_climb_tile & climb_up) | ((~is_climb_tile) & flat_up)
-    move_down = (is_climb_tile & climb_down) | ((~is_climb_tile) & flat_down)
+    if is_stairs_tile is not None:
+        stair_up, stair_down = compute_terrain_level_updates(
+            maximum_distance=maximum_distance,
+            terrain_length=2.0 * float(stairs_promote_distance),
+            terminated=terminated,
+            projected_move_distance=projected_move_distance,
+            commanded_move_distance=commanded_move_distance,
+            min_commanded_distance=min_commanded_distance,
+        )
+        non_climb_stairs = is_stairs_tile & (~is_climb_tile)
+        non_climb_flat = (~is_climb_tile) & (~is_stairs_tile)
+        move_up = (is_climb_tile & climb_up) | (non_climb_stairs & stair_up) | (non_climb_flat & flat_up)
+        move_down = (is_climb_tile & climb_down) | (non_climb_stairs & stair_down) | (non_climb_flat & flat_down)
+    else:
+        move_up = (is_climb_tile & climb_up) | ((~is_climb_tile) & flat_up)
+        move_down = (is_climb_tile & climb_down) | ((~is_climb_tile) & flat_down)
     return move_up, move_down
 
 
 class LopeClimbCurriculum(TerrainLevelsVelGym):
-    """Elevation curriculum logging level, climbed height (cm), L7+ (69 cm+), and L9 (85 cm) rates."""
+    """Elevation & stair curriculum logging level, climbed height (cm), H40+/H50+/H60+, and up/down rates."""
 
     def __init__(self, cfg, env: ManagerBasedRLEnv) -> None:
         super().__init__(cfg, env)
@@ -84,6 +101,7 @@ class LopeClimbCurriculum(TerrainLevelsVelGym):
 
         target_h = env_target_climb_height(env)[env_ids]
         is_climb = target_h > 0.05
+        is_stairs = env_is_stairs(env)[env_ids]
 
         move_up, move_down = compute_climb_level_updates(
             max_z_gain=command.max_z_gain[env_ids],
@@ -94,6 +112,7 @@ class LopeClimbCurriculum(TerrainLevelsVelGym):
             terrain_length=terrain_length,
             projected_move_distance=command.projected_move_distance[env_ids],
             commanded_move_distance=command.commanded_move_distance[env_ids],
+            is_stairs_tile=is_stairs,
         )
         terrain.update_env_origins(env_ids, move_up, move_down)
 
