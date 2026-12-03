@@ -1,4 +1,4 @@
-"""Pure-Python constants for v5.15 pure-blind 1.00 m high-platform climbing specialist (10 cm -> 100 cm)."""
+"""Pure-Python constants for v5.16 zero-pause pure-blind 1.00 m climb specialist (10 cm -> 100 cm)."""
 
 CLIMB_TASK_ID = "lope-climb-high-platform"
 CLIMB_EXPERIMENT_NAME = "lope_climb_high_platform"
@@ -17,13 +17,18 @@ CLIMB_HEIGHT_RANGE_M = (0.10, 1.00)
 # paired with a 0.295 m stair target if evaluated on stairs.
 CLIMB_BASE_HEIGHT_TARGET_M = 0.325
 CLIMB_STAIRS_BASE_HEIGHT_TARGET_M = 0.295
-# Pure-blind asymmetric PPO (100% blind Student envs, privileged height-scan + contact Critic):
-# warm-starting from v5.14 (100% 30-70 cm climb) with slightly lifted entropy (0.003) to discover
-# dynamic vertical launch / chest-pull-up maneuvers across 75-100 cm walls.
+# Pure-blind asymmetric PPO (100% blind Student envs, privileged 132 cm height-scan + contact Critic):
+# warm-starting from v5.14 (100% zero-pause 30-70 cm climb) with tempered entropy (0.002) to keep std crisp
+# (~0.35-0.42) and save_interval=250 so every high-platform peak is captured.
 CLIMB_TEACHER_ENV_RATIO = 0.0
 CLIMB_STUDENT_PPO_GRAD = True
 CLIMB_STUDENT_LATENT_LOSS_COEF = 0.0
-CLIMB_ENTROPY_COEF = 0.003
+CLIMB_ENTROPY_COEF = 0.002
+CLIMB_SAVE_INTERVAL = 250
+
+# Critic height-scan clamp: bit-exact with locomotion [-1.0, 1.0] for <=82 cm walls while cleanly resolving
+# 82-132 cm walls (0.32 - 1.32 - 0.50 = -1.50) so Critic value estimates never saturate on 85-100 cm walls.
+CLIMB_CRITIC_HEIGHT_CLAMP = (-1.5, 1.0)
 
 # Allow steep vertical wall rearing (~95-110 deg) during 85-100 cm dynamic launches while rejecting flips.
 CLIMB_BAD_ORIENTATION_LIMIT_RAD = 2.05
@@ -94,15 +99,23 @@ CLIMB_SUMMIT_SUCCESS_WEIGHT = 250.0
 CLIMB_SUMMIT_SUCCESS_MIN_UPRIGHT = 0.80
 # Height-scaled summit jackpot: 1.0x at <=50 cm up to 1.6x (+400 effective) at 100 cm.
 CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE = 0.60
-# Height-aware recoil gating: crisp zero-step-back on <=70 cm walls (decay=0.04 m, floor=0.25),
-# relaxed on >70 cm tall walls (decay=0.25 m, floor=0.60) where blind robots physically need
-# 10-20 cm crouch-clearance to swing front legs upward in front of a 85-100 cm vertical face.
-CLIMB_TALL_WALL_THRESHOLD_M = 0.70
+# Height-aware recoil gating: crisp zero-step-back on <=82.5 cm walls (decay=0.04 m, floor=0.25) so 75-80 cm
+# keeps v5.14 instant-lift fluidity; gently relaxed only above 82.5 cm (85-100 cm launch zone: 0.10 m, 0.45).
+CLIMB_TALL_WALL_THRESHOLD_M = 0.825
 CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS = 0.12
 CLIMB_SUMMIT_RECOIL_DECAY_M = 0.04
 CLIMB_SUMMIT_RECOIL_MIN_SCALE = 0.25
-CLIMB_TALL_WALL_RECOIL_DECAY_M = 0.25
-CLIMB_TALL_WALL_RECOIL_MIN_SCALE = 0.60
+CLIMB_TALL_WALL_RECOIL_DECAY_M = 0.10
+CLIMB_TALL_WALL_RECOIL_MIN_SCALE = 0.45
+# Wall-base pause summit gating: counts time standing motionless on all 4 feet at the wall base
+# (dz < 12 cm, v_along < 0.25 m/s, vz < 0.25 m/s) BEFORE rearing; allows a crisp 0.12 s compression grace,
+# then decays summit jackpot (0.30 s decay, 0.35 floor) without penalizing mid-air power strokes on 85-100 cm walls.
+CLIMB_SUMMIT_PAUSE_MAX_DZ_M = 0.12
+CLIMB_SUMMIT_PAUSE_MAX_VX_MPS = 0.25
+CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS = 0.25
+CLIMB_SUMMIT_PAUSE_GRACE_S = 0.12
+CLIMB_SUMMIT_PAUSE_DECAY_S = 0.30
+CLIMB_SUMMIT_PAUSE_MIN_SCALE = 0.35
 CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.8
 CLIMB_ON_SUMMIT_TILT_STD = 0.35
 CLIMB_ON_SUMMIT_HEIGHT_STD = 0.12
@@ -194,23 +207,24 @@ CLIMB_BASE_UNDESIRED_CONTACT_THRESHOLD_N = 40.0
 CLIMB_BASE_ASCENT_CONTACT_THRESHOLD_N = 80.0
 CLIMB_BASE_ASCENT_CONTACT_SCALE = 0.20
 CLIMB_BASE_UNDESIRED_CONTACT_WEIGHT = -0.80
-# Height-aware anti-bounce: crisp 8.0x (-14.4, deadband=0.08 m/s) on <=70 cm walls,
-# relaxed 2.0x (deadband=0.25 m/s) on >70 cm walls to permit compact crouch-loading for 85-100 cm launches.
+# Height-aware anti-bounce: crisp 8.0x (-14.4, deadband=0.08 m/s) on <=82.5 cm walls,
+# moderately relaxed 4.0x (deadband=0.14 m/s) only on 85-100 cm walls (eliminates pre-box back-stepping).
 CLIMB_REBOUND_DEADBAND_MPS = 0.08
-CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.25
+CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS = 0.14
 CLIMB_REBOUND_L1_WEIGHT = 1.0
 CLIMB_REBOUND_L2_WEIGHT = 2.0
 CLIMB_REBOUND_WEIGHT = -1.8
 CLIMB_ACTIVE_ZONE_REBOUND_SCALE = 8.0
-CLIMB_TALL_WALL_REBOUND_SCALE = 2.0
+CLIMB_TALL_WALL_REBOUND_SCALE = 4.0
 CLIMB_LATERAL_DODGE_DEADBAND_MPS = 0.15
 CLIMB_LATERAL_DODGE_WEIGHT = -1.2
-# Full-ascent momentum continuity (0.25 m/s threshold allows brief crouch-load on 90-100 cm walls while keeping climbs fluid).
+# Full-ascent momentum continuity (kills pre-box hesitation AND dz=30 cm wall-leaning farming):
+# restored 0.30 m/s flow threshold, tighter 0.8 vz_scale (blocks micro-bob evasion), and -1.8 weight.
 CLIMB_WALL_STALL_MIN_DZ_M = 0.10
 CLIMB_WALL_STALL_TOP_MARGIN_M = 0.06
-CLIMB_WALL_STALL_MIN_VX_MPS = 0.25
-CLIMB_WALL_STALL_VZ_SCALE = 1.5
-CLIMB_WALL_STALL_WEIGHT = -1.0
+CLIMB_WALL_STALL_MIN_VX_MPS = 0.30
+CLIMB_WALL_STALL_VZ_SCALE = 0.8
+CLIMB_WALL_STALL_WEIGHT = -1.8
 # Strong active stair stall penalty (-2.5) if evaluated on stairs.
 CLIMB_STAIR_STALL_MIN_VX_MPS = 0.25
 CLIMB_STAIR_STALL_WEIGHT = -2.5
@@ -238,8 +252,13 @@ CLIMB_STAIRS_DOWN_BOTH_REAR_AIR_WEIGHT = 0.3
 CLIMB_HIP_POS_WEIGHT = -0.10
 CLIMB_JOINT_POS_WEIGHT = -0.015
 
-# Curriculum promotion/demotion thresholds:
+# Curriculum promotion/demotion thresholds & anti-forgetting anchor columns:
+# demote_ratio=0.65 ensures failed high-wall attempts (e.g. dz=30 cm on 90 cm) always demote instead of
+# jamming 99% of envs at the top; 3 of 9 box_ring_up cols (33.3% = 3,072 envs) permanently sample uniformly
+# across [10 cm, min(80 cm, frontier)] to lock in zero-pause 30-80 cm fluidity while 67% push 80->100 cm.
 CLIMB_PROMOTE_HEIGHT_RATIO = 0.85
-CLIMB_DEMOTE_HEIGHT_RATIO = 0.25
+CLIMB_DEMOTE_HEIGHT_RATIO = 0.65
+CLIMB_ANCHOR_COL_COUNT = 3
+CLIMB_ANCHOR_MAX_HEIGHT_M = 0.80
 CLIMB_STAIRS_PROMOTE_DISTANCE_M = 3.6
 CLIMB_SUMMIT_CLEARANCE_M = 0.14

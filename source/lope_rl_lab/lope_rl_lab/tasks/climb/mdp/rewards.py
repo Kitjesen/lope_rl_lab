@@ -66,6 +66,12 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_SUMMIT_CLEARANCE_M,
     CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
     CLIMB_SUMMIT_HEIGHT_VEL_FLOOR,
+    CLIMB_SUMMIT_PAUSE_DECAY_S,
+    CLIMB_SUMMIT_PAUSE_GRACE_S,
+    CLIMB_SUMMIT_PAUSE_MAX_DZ_M,
+    CLIMB_SUMMIT_PAUSE_MAX_VX_MPS,
+    CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS,
+    CLIMB_SUMMIT_PAUSE_MIN_SCALE,
     CLIMB_SUMMIT_RECOIL_DECAY_M,
     CLIMB_SUMMIT_RECOIL_MIN_SCALE,
     CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS,
@@ -355,13 +361,22 @@ def compute_absolute_height_progress(
     stairs_scale: float = CLIMB_STAIRS_PROGRESS_SCALE,
     stairs_max_m: float = CLIMB_STAIRS_PROGRESS_MAX_M,
 ):
-    """Pure tensor helper: capped elevation progress on climb walls plus velocity-gated stair ascent."""
-    clamped = torch.minimum(torch.clamp(dz, min=0.0), torch.clamp(target_h, min=0.0))
-    score = clamped / float(ref_m)
-    if on_summit is not None and vel_gate is not None:
-        floor = float(summit_vel_floor)
-        summit_scale = floor + (1.0 - floor) * vel_gate
-        score = torch.where(on_summit, score * summit_scale, score)
+    """Pure tensor helper: convex pre-summit elevation progress (kills dz=30 cm wall-leaning farming) + velocity-gated summit/stairs."""
+    pos_h = torch.clamp(target_h, min=0.0)
+    clamped = torch.minimum(torch.clamp(dz, min=0.0), pos_h)
+    linear_score = clamped / float(ref_m)
+    ascent_frac = torch.clamp(clamped / torch.clamp(pos_h, min=0.05), min=0.0, max=1.0)
+    ascent_score = linear_score * ascent_frac
+    if on_summit is not None:
+        if vel_gate is not None:
+            floor = float(summit_vel_floor)
+            summit_scale = floor + (1.0 - floor) * vel_gate
+            summit_score = linear_score * summit_scale
+        else:
+            summit_score = linear_score
+        score = torch.where(on_summit, summit_score, ascent_score)
+    else:
+        score = ascent_score
     climb_score = torch.where(is_climb & upright, score, torch.zeros_like(score))
     if is_stairs is not None and float(stairs_scale) > 0.0:
         stair_dz = torch.clamp(dz, min=0.0, max=float(stairs_max_m))
@@ -402,11 +417,16 @@ def compute_summit_success_pulse(
     recoil_decay_m: float | torch.Tensor = CLIMB_SUMMIT_RECOIL_DECAY_M,
     recoil_min_scale: float | torch.Tensor = CLIMB_SUMMIT_RECOIL_MIN_SCALE,
     height_bonus_slope: float = 0.0,
+    wall_pause_s=None,
+    pause_grace_s: float = CLIMB_SUMMIT_PAUSE_GRACE_S,
+    pause_decay_s: float = CLIMB_SUMMIT_PAUSE_DECAY_S,
+    pause_min_scale: float = CLIMB_SUMMIT_PAUSE_MIN_SCALE,
 ):
-    """Pure tensor helper: one-time milestone pulse on first upright summit completion, discounted by wall step-back.
+    """Pure tensor helper: one-time milestone pulse on first upright summit completion, discounted by recoil & wall-base pause.
 
-    Supports scalar or per-env tensor ``recoil_decay_m`` & ``recoil_min_scale`` (crisp zero-recoil on <=70 cm,
-    relaxed crouch-clearance on 75-100 cm walls) and optional height-scaled summit jackpot.
+    Supports scalar or per-env tensor ``recoil_decay_m`` & ``recoil_min_scale`` (crisp zero-recoil on <=82.5 cm,
+    gently relaxed on 85-100 cm walls), height-scaled summit jackpot, and wall-base pause gating (only penalizing
+    motionless hesitation on all 4 feet before rearing beyond a 0.12 s compression grace).
     """
     upright = (-gravity_b[:, 2]) >= float(min_upright)
     on_summit_now = is_climb & upright & (root_z >= origin_z + target_h + float(clearance_m))
@@ -423,6 +443,13 @@ def compute_summit_success_pulse(
         raw_scale = torch.exp(-torch.clamp(wall_recoil_m, min=0.0) / safe_decay)
         clean_scale = torch.where(decay > 0.0, torch.maximum(raw_scale, min_sc), torch.ones_like(pulse))
         pulse = pulse * clean_scale
+    if wall_pause_s is not None and float(pause_decay_s) > 0.0:
+        excess_pause = torch.clamp(wall_pause_s - float(pause_grace_s), min=0.0)
+        pause_scale = torch.clamp(
+            torch.exp(-excess_pause / float(pause_decay_s)),
+            min=float(pause_min_scale),
+        )
+        pulse = pulse * pause_scale
     return pulse, updated_reached
 
 
@@ -433,14 +460,21 @@ def climb_summit_success(
     tall_wall_threshold_m: float = CLIMB_TALL_WALL_THRESHOLD_M,
     tall_recoil_decay_m: float = CLIMB_TALL_WALL_RECOIL_DECAY_M,
     tall_recoil_min_scale: float = CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+    pause_max_dz_m: float = CLIMB_SUMMIT_PAUSE_MAX_DZ_M,
+    pause_max_vx_mps: float = CLIMB_SUMMIT_PAUSE_MAX_VX_MPS,
+    pause_max_vz_mps: float = CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS,
+    pause_grace_s: float = CLIMB_SUMMIT_PAUSE_GRACE_S,
+    pause_decay_s: float = CLIMB_SUMMIT_PAUSE_DECAY_S,
+    pause_min_scale: float = CLIMB_SUMMIT_PAUSE_MIN_SCALE,
 ) -> torch.Tensor:
-    """One-time upright summit completion reward scaled up for 75-100 cm walls with height-aware recoil gating."""
+    """One-time upright summit completion reward with height-aware recoil gating & wall-base pause gating."""
     target_h = env_target_climb_height(env)
     is_climb = target_h > 0.05
     tall_wall = target_h > float(tall_wall_threshold_m)
     robot = env.scene["robot"]
     root_z = tensor(robot.data.root_pos_w)[:, 2]
     origin_z = env.scene.env_origins[:, 2]
+    dz = root_z - (origin_z + STANDING_HEIGHT_M)
     gravity_b = tensor(robot.data.projected_gravity_b)
     cmd = env.command_manager.get_term(command_name)
     in_climb_zone = _active_climb_zone_mask(env)
@@ -450,6 +484,16 @@ def climb_summit_success(
     recoil_vel = torch.clamp(-v_along - float(CLIMB_SUMMIT_RECOIL_VEL_DEADBAND_MPS), min=0.0)
     accum_mask = in_climb_zone & (~cmd.summit_reached) & (cmd_speed > 0.20)
     cmd.wall_recoil_m.add_(torch.where(accum_mask, recoil_vel * float(env.step_dt), torch.zeros_like(recoil_vel)))
+    eff_pause_vx = torch.clamp(0.45 * cmd_speed, max=float(pause_max_vx_mps))
+    pausing_at_base = (
+        accum_mask
+        & (dz < float(pause_max_dz_m))
+        & (v_along < eff_pause_vx)
+        & (lin_vel_w[:, 2] < float(pause_max_vz_mps))
+    )
+    cmd.wall_base_pause_s.add_(
+        torch.where(pausing_at_base, torch.full_like(dz, float(env.step_dt)), torch.zeros_like(dz))
+    )
     decay_vec = torch.where(
         tall_wall,
         torch.full_like(target_h, float(tall_recoil_decay_m)),
@@ -471,6 +515,10 @@ def climb_summit_success(
         recoil_decay_m=decay_vec,
         recoil_min_scale=min_sc_vec,
         height_bonus_slope=height_bonus_slope,
+        wall_pause_s=cmd.wall_base_pause_s,
+        pause_grace_s=pause_grace_s,
+        pause_decay_s=pause_decay_s,
+        pause_min_scale=pause_min_scale,
     )
     cmd.summit_reached.copy_(updated)
     return pulse
