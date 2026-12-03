@@ -1,0 +1,287 @@
+{
+  "bundle_name": "lope_climb_v5p16_3501",
+  "robot": "lope_rs02_12dof",
+  "task": "lope-climb-high-platform",
+  "version": "v5.16",
+  "source_commit": "a56f8a0",
+  "checkpoint_name": "model_3501.pt",
+  "completed_updates": 3501,
+  "deployment_mode": "pure_blind_student_proprioception_only_100cm_climb_specialist",
+  "urdf_sha256": "939b56e92233a3866efdc9bcf65e21298cda35547e02b100c9c3086aaa5b40d8",
+  "policy_hz": 50.0,
+  "control_dt_s": 0.02,
+  "history_layout": "frame_major_current_last",
+  "policy_input_dim": 450,
+  "frame_dim": 45,
+  "history_length": 10,
+  "action_dim": 12,
+  "joint_names": [
+    "fr_hip_joint",
+    "fr_thigh_joint",
+    "fr_calf_joint",
+    "fl_hip_joint",
+    "fl_thigh_joint",
+    "fl_calf_joint",
+    "rr_hip_joint",
+    "rr_thigh_joint",
+    "rr_calf_joint",
+    "rl_hip_joint",
+    "rl_thigh_joint",
+    "rl_calf_joint"
+  ],
+  "standing_pose_rad": {
+    "fr_hip_joint": -0.08,
+    "fr_thigh_joint": -0.8175230341,
+    "fr_calf_joint": 1.3159416215,
+    "fl_hip_joint": 0.08,
+    "fl_thigh_joint": 0.8175230341,
+    "fl_calf_joint": -1.3159416215,
+    "rr_hip_joint": 0.08,
+    "rr_thigh_joint": -0.8175230341,
+    "rr_calf_joint": 1.3159416215,
+    "rl_hip_joint": -0.08,
+    "rl_thigh_joint": 0.8175230341,
+    "rl_calf_joint": -1.3159416215
+  },
+  "standing_height_m": 0.295,
+  "base_height_target_m": 0.325,
+  "spawn_height_m": 0.3063334708897151,
+  "stance_width_m": 0.2517091454009088,
+  "action_scale_rad": {
+    "hip": 0.15,
+    "thigh": 0.2,
+    "calf": 0.2
+  },
+  "soft_action_clips_rad": {
+    "fr_hip_joint": [
+      -0.9450000000000001,
+      0.9450000000000001
+    ],
+    "fr_thigh_joint": [
+      -2.8877963267948967,
+      1.6662036732051035
+    ],
+    "fr_calf_joint": [
+      0.4849999999999999,
+      2.015
+    ],
+    "fl_hip_joint": [
+      -0.9450000000000001,
+      0.9450000000000001
+    ],
+    "fl_thigh_joint": [
+      -1.6662036732051035,
+      2.8877963267948967
+    ],
+    "fl_calf_joint": [
+      -2.015,
+      -0.4849999999999999
+    ],
+    "rr_hip_joint": [
+      -0.9450000000000001,
+      0.9450000000000001
+    ],
+    "rr_thigh_joint": [
+      -2.8877963267948967,
+      1.6662036732051035
+    ],
+    "rr_calf_joint": [
+      0.4849999999999999,
+      2.015
+    ],
+    "rl_hip_joint": [
+      -0.9450000000000001,
+      0.9450000000000001
+    ],
+    "rl_thigh_joint": [
+      -1.6662036732051035,
+      2.8877963267948967
+    ],
+    "rl_calf_joint": [
+      -2.015,
+      -0.4849999999999999
+    ]
+  },
+  "obs_command_scale": [
+    0.5,
+    1.0,
+    1.0
+  ],
+  "recommended_deploy_commands": {
+    "high_platform_climb_30_100cm": {
+      "lin_vel_x": [
+        0.5,
+        0.9
+      ],
+      "lin_vel_y": [
+        -0.25,
+        0.25
+      ],
+      "ang_vel_yaw": [
+        -0.5,
+        0.5
+      ]
+    },
+    "flat": {
+      "lin_vel_x": [
+        -1.0,
+        1.2
+      ],
+      "lin_vel_y": [
+        -0.6,
+        0.6
+      ],
+      "ang_vel_yaw": [
+        -1.2,
+        1.2
+      ]
+    }
+  },
+  "terrain_max_commands": {
+    "box_ring_up": {
+      "lin_vel_x": [
+        0.0,
+        1.0
+      ],
+      "lin_vel_y": [
+        -0.3,
+        0.3
+      ],
+      "ang_vel_yaw": [
+        -0.6,
+        0.6
+      ]
+    },
+    "stepped_high_platform": {
+      "lin_vel_x": [
+        0.0,
+        1.0
+      ],
+      "lin_vel_y": [
+        -0.3,
+        0.3
+      ],
+      "ang_vel_yaw": [
+        -0.6,
+        0.6
+      ]
+    },
+    "stairs_up": {
+      "lin_vel_x": [
+        -1.0,
+        1.0
+      ],
+      "lin_vel_y": [
+        -0.35,
+        0.35
+      ],
+      "ang_vel_yaw": [
+        -0.6,
+        0.6
+      ]
+    },
+    "stairs_down": {
+      "lin_vel_x": [
+        -1.0,
+        1.0
+      ],
+      "lin_vel_y": [
+        -0.35,
+        0.35
+      ],
+      "ang_vel_yaw": [
+        -0.6,
+        0.6
+      ]
+    },
+    "flat": {
+      "lin_vel_x": [
+        -1.2,
+        1.5
+      ],
+      "lin_vel_y": [
+        -0.8,
+        0.8
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    }
+  },
+  "actuators": {
+    "battery_cells": 14,
+    "hip_thigh": {
+      "peak_torque_motoring": 14.5,
+      "peak_torque_braking": 16.5,
+      "continuous_torque_nm": 7.0,
+      "corner_velocity": 24.0,
+      "velocity_limit": 42.9350995991,
+      "stiffness": 40.0,
+      "damping": 0.8,
+      "armature": 0.0042,
+      "friction": 0.01,
+      "min_delay": 0,
+      "max_delay": 3
+    },
+    "calf": {
+      "peak_torque_motoring": 28.0,
+      "peak_torque_braking": 32.0,
+      "continuous_torque_nm": 14.0,
+      "corner_velocity": 12.0,
+      "velocity_limit": 21.4675497995,
+      "stiffness": 60.0,
+      "damping": 1.5,
+      "armature": 0.0168,
+      "friction": 0.02,
+      "min_delay": 0,
+      "max_delay": 3
+    }
+  },
+  "eval_verified_metrics": {
+    "same_seed_40env_per_height_160env": {
+      "60cm": "100% (40/40, 0 falls, tts=1.35s, rec=6cm, max_tilt=81deg)",
+      "90cm": "100% (40/40, 0 falls, tts=1.47s, rec=10cm, max_tilt=103deg)",
+      "95cm": "100% (40/40, 0 falls, tts=1.62s, rec=11cm, max_tilt=111deg)",
+      "100cm": "100% (40/40, 0 falls, tts=1.84s, rec=15cm, max_tilt=114deg)",
+      "overall": "100.0% (160/160, 0 falls)"
+    },
+    "full_ladder_16env_per_height": {
+      "30cm": "100% (16/16, 0 falls)",
+      "50cm": "100% (16/16, 0 falls)",
+      "60cm": "100% (16/16, 0 falls)",
+      "70cm": "100% (16/16, 0 falls)",
+      "75cm": "100% (16/16, 0 falls)",
+      "80cm": "100% (16/16, 0 falls)",
+      "85cm": "100% (16/16, 0 falls)",
+      "90cm": "100% (16/16, 0 falls)",
+      "95cm": "100% (16/16, 0 falls)",
+      "100cm": "88% (14/16, 2 falls) [40-env unbiased: 40/40 = 100%, 0 falls]",
+      "overall": "98.8% (158/160)"
+    },
+    "hd_video_verified": {
+      "single_wall_50_to_100cm": "6/6 climbed, 0 falls (50cm 1.78s, 70cm 1.84s, 80cm 1.80s, 90cm 1.76s, 95cm 1.72s, 100cm 2.24s, post_vx=0.80-0.81 m/s)",
+      "box_up_down_50_to_80cm": "4/4 UP + TOP TROT + DOWN completed, 0 falls (50/60/70/80 cm)"
+    }
+  },
+  "parity_verification": {
+    "zeros": {
+      "pytorch_vs_torchscript_max_abs_diff": 0.0,
+      "pytorch_vs_onnx_max_abs_diff": 7.152557373046875e-07
+    },
+    "random_0.5": {
+      "pytorch_vs_torchscript_max_abs_diff": 0.0,
+      "pytorch_vs_onnx_max_abs_diff": 1.6689300537109375e-06
+    },
+    "random_1.5": {
+      "pytorch_vs_torchscript_max_abs_diff": 0.0,
+      "pytorch_vs_onnx_max_abs_diff": 8.106231689453125e-06
+    }
+  },
+  "files_sha256": {
+    "lope.urdf": "939b56e92233a3866efdc9bcf65e21298cda35547e02b100c9c3086aaa5b40d8",
+    "model_3501.pt": "aea167511334039045c0a76a9bf062201445f0abb3a5afcdf88497080587fe00",
+    "policy.onnx": "d01030e2569657ca8d2873eeede1ec06e04877757edda8c64b2ec6495737a3fe",
+    "policy.pt": "30122e7945c9c69adcb4304ed32035d8aa144a84960fabac3337606e7022d909"
+  }
+}
