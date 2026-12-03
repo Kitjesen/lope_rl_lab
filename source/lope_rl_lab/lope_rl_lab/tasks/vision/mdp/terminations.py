@@ -23,14 +23,14 @@ def vision_non_climb_base_contact(
     sensor_cfg: SceneEntityCfg,
     threshold: float = VISION_BASE_ILLEGAL_CONTACT_N,
 ) -> torch.Tensor:
-    """Terminate on base_link impact EXCEPT on high-platform climb tiles where chest grazing occurs."""
-    from lope_rl_lab.tasks.vision.mdp.rewards import env_is_climb_terrain
+    """Terminate on hard base_link impact EXCEPT on high-platform climb & discrete_boxes tiles."""
+    from lope_rl_lab.tasks.vision.mdp.rewards import env_is_climb_terrain, env_is_discrete
 
-    is_climb = env_is_climb_terrain(env)
+    is_exempt = env_is_climb_terrain(env) | env_is_discrete(env)
     sensor = env.scene.sensors[sensor_cfg.name]
     forces = tensor(sensor.data.net_forces_w_history)[:, :, sensor_cfg.body_ids, :]
     contact = torch.any(torch.max(torch.norm(forces, dim=-1), dim=1)[0] > float(threshold), dim=1)
-    return contact & (~is_climb)
+    return contact & (~is_exempt)
 
 
 __all__ = ["vision_non_climb_base_contact", "vision_pit_fall"]

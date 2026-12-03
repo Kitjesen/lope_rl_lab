@@ -1,4 +1,4 @@
-"""Lope Vision All-Terrain & Parkour environment configs (Stage 1 Teacher + Stage 2 Depth Student)."""
+"""Lope Vision All-Terrain & Parkour environment configs (Teacher/Student & Single-Stage PIE-START E2E)."""
 from __future__ import annotations
 
 import isaaclab.sim as sim_utils
@@ -36,6 +36,9 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_CLIMB_HEIGHT_PROGRESS_WEIGHT,
     VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
     VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT,
+    VISION_DEPTH_BLACKOUT_PROB,
+    VISION_DEPTH_FREEZE_PROB,
+    VISION_E2E_NUM_ENVS,
     VISION_EPISODE_LENGTH_S,
     VISION_FEET_AIR_TIME_WEIGHT,
     VISION_FEET_EDGE_PENALTY_WEIGHT,
@@ -65,6 +68,7 @@ from lope_rl_lab.tasks.vision.mdp.curriculums import LopeVisionCurriculum
 from lope_rl_lab.tasks.vision.mdp.observations import (
     VisionDepthObservation,
     vision_critic_frame,
+    vision_foot_clearance,
     vision_height_scan,
 )
 from lope_rl_lab.tasks.vision.mdp.rewards import (
@@ -138,12 +142,30 @@ class VisionStudentObservationsCfg(VisionTeacherObservationsCfg):
     class Depth(ObservationGroupCfg):
         image = ObservationTermCfg(
             func=VisionDepthObservation,
-            params={"sensor_name": "depth_camera", "enable_noise": True},
+            params={
+                "sensor_name": "depth_camera",
+                "enable_noise": True,
+                "freeze_prob": VISION_DEPTH_FREEZE_PROB,
+                "blackout_prob": VISION_DEPTH_BLACKOUT_PROB,
+            },
         )
         enable_corruption = False
         concatenate_terms = True
 
     depth = Depth()
+
+
+@configclass
+class VisionE2EObservationsCfg(VisionStudentObservationsCfg):
+    """Single-stage PIE-START observations: adds zero-raycast 4-D privileged foot clearance."""
+
+    @configclass
+    class FootClearance(ObservationGroupCfg):
+        clearance = ObservationTermCfg(func=vision_foot_clearance)
+        enable_corruption = False
+        concatenate_terms = True
+
+    foot_clearance = FootClearance()
 
 
 @configclass
@@ -344,6 +366,22 @@ def _configure_common_vision_env(cfg: ManagerBasedRLEnvCfg, *, num_envs: int, te
     cfg.viewer.lookat = (0.0, 0.0, 0.5)
 
 
+def _configure_depth_play_env(cfg: ManagerBasedRLEnvCfg) -> None:
+    configure_playback(cfg)
+    cfg.observations.policy.enable_corruption = False
+    cfg.observations.single_obs.enable_corruption = False
+    cfg.observations.depth.image.params["enable_noise"] = False
+    cfg.observations.depth.image.params["freeze_prob"] = 0.0
+    cfg.observations.depth.image.params["blackout_prob"] = 0.0
+    cfg.scene.depth_camera.drift_range = (0.0, 0.0)
+    cfg.scene.depth_camera.ray_cast_drift_range = {"x": (0.0, 0.0), "y": (0.0, 0.0), "z": (0.0, 0.0)}
+    for name in vars(cfg.events):
+        if name.startswith("randomize_"):
+            setattr(cfg.events, name, None)
+    cfg.sim.physics.solver_cfg.body_com_buckets = None
+    cfg.events.reset_root.params["pose_range"] = {"x": (0.0, 0.0), "y": (0.0, 0.0), "z": (0.0, 0.0), "yaw": (0.0, 0.0)}
+
+
 @configclass
 class LopeVisionTeacherEnvCfg(ManagerBasedRLEnvCfg):
     """Stage 1 Oracle Teacher training env (16,384 envs, 21x13 forward height scan, zero camera rays)."""
@@ -405,22 +443,46 @@ class LopeVisionStudentPlayEnvCfg(LopeVisionStudentEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        configure_playback(self)
-        self.observations.policy.enable_corruption = False
-        self.observations.single_obs.enable_corruption = False
-        self.observations.depth.image.params["enable_noise"] = False
-        self.scene.depth_camera.drift_range = (0.0, 0.0)
-        self.scene.depth_camera.ray_cast_drift_range = {"x": (0.0, 0.0), "y": (0.0, 0.0), "z": (0.0, 0.0)}
-        for name in vars(self.events):
-            if name.startswith("randomize_"):
-                setattr(self.events, name, None)
-        self.sim.physics.solver_cfg.body_com_buckets = None
-        self.events.reset_root.params["pose_range"] = {"x": (0.0, 0.0), "y": (0.0, 0.0), "z": (0.0, 0.0), "yaw": (0.0, 0.0)}
+        _configure_depth_play_env(self)
+
+
+@configclass
+class LopeVisionE2EEnvCfg(ManagerBasedRLEnvCfg):
+    """Single-stage PIE-START End-to-End Depth Vision training env (4,096 envs, Scheme A D435i @ 10 Hz)."""
+
+    scene: VisionStudentSceneCfg = VisionStudentSceneCfg(num_envs=VISION_E2E_NUM_ENVS, env_spacing=0.5)
+    observations: VisionE2EObservationsCfg = VisionE2EObservationsCfg()
+    actions: ActionsCfg = ActionsCfg()
+    commands: VisionCommandsCfg = VisionCommandsCfg()
+    rewards: VisionRewardsCfg = VisionRewardsCfg()
+    terminations: VisionTerminationsCfg = VisionTerminationsCfg()
+    events: EventsCfg = EventsCfg()
+    curriculum: VisionCurriculumCfg = VisionCurriculumCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        _configure_common_vision_env(self, num_envs=VISION_E2E_NUM_ENVS, terrain_schema="lope_vision_e2e_v1")
+        # Single-stage RL starts cleanly from curriculum levels 0..2 and advances naturally
+        self.scene.terrain.max_init_terrain_level = VISION_TERRAIN["max_init_terrain_level"]
+
+
+@configclass
+class LopeVisionE2EPlayEnvCfg(LopeVisionE2EEnvCfg):
+    """Deterministic single-stage PIE-START End-to-End Depth Vision playback & evaluation env."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        _configure_depth_play_env(self)
 
 
 __all__ = [
+    "LopeVisionE2EEnvCfg",
+    "LopeVisionE2EPlayEnvCfg",
     "LopeVisionStudentEnvCfg",
     "LopeVisionStudentPlayEnvCfg",
     "LopeVisionTeacherEnvCfg",
     "LopeVisionTeacherPlayEnvCfg",
+    "VisionE2EObservationsCfg",
+    "VisionStudentObservationsCfg",
+    "VisionTeacherObservationsCfg",
 ]

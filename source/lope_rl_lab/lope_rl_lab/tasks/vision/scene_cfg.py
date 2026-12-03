@@ -62,7 +62,7 @@ class VisionTeacherSceneCfg(InteractiveSceneCfg):
 
 @configclass
 class VisionStudentSceneCfg(VisionTeacherSceneCfg):
-    """Stage 2 scene: adds front-facing D435i pinhole depth RayCasterCamera on Lope's nose."""
+    """Depth-camera scene: adds Scheme A Forehead Brow D435i pinhole RayCasterCamera (0.195, 0.0, 0.145) @ 25 deg."""
 
     depth_camera = RayCasterCameraCfg(
         prim_path="{ENV_REGEX_NS}/Robot/Geometry/base_link",

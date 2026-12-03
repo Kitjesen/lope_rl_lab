@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0 select-none">
+  <div class="py-1.5 space-y-2">
+    <!-- Top preset + view switcher -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)] text-xs">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button id="presetA" class="px-2.5 py-1 rounded-md border text-xs font-medium transition cursor-pointer">方案A · 额头前眉</button>
+        <button id="presetB" class="px-2.5 py-1 rounded-md border text-xs font-medium transition cursor-pointer">方案B · 鼻尖前探</button>
+        <button id="presetOld" class="px-2.5 py-1 rounded-md border text-xs font-medium transition cursor-pointer">初版位置</button>
+      </div>
+      <div class="flex items-center gap-1">
+        <button data-view="iso" class="view-btn px-2 py-1 rounded border border-[var(--card-border)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">轴测</button>
+        <button data-view="side" class="view-btn px-2 py-1 rounded border border-[var(--card-border)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">侧视</button>
+        <button data-view="front" class="view-btn px-2 py-1 rounded border border-[var(--card-border)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">前视</button>
+        <button data-view="top" class="view-btn px-2 py-1 rounded border border-[var(--card-border)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">俯视</button>
+      </div>
+    </div>
+
+    <!-- Main 3D Interactive Viewport -->
+    <div class="relative w-full rounded-lg overflow-hidden border border-[var(--card-border)]" style="height: 295px;">
+      <canvas id="cv" class="w-full h-full block cursor-grab active:cursor-grabbing"></canvas>
+      <!-- Status badge top-left -->
+      <div id="statusBadge" class="absolute top-2 left-2 px-2 py-0.5 rounded text-xs font-medium pointer-events-none"></div>
+      <!-- Compact metric readout top-right -->
+      <div id="metricsBox" class="absolute top-2 right-2 text-right font-mono tabular-nums text-xs leading-tight pointer-events-none px-2 py-1 rounded border border-[var(--card-border)] bg-[var(--card)]/85"></div>
+      <!-- Drag hint bottom-left -->
+      <div class="absolute bottom-1.5 left-2 text-xs text-[var(--muted-foreground)] pointer-events-none opacity-80">左键拖拽旋转 · 滚轮缩放</div>
+    </div>
+
+    <!-- Live sliders -->
+    <div class="grid grid-cols-3 gap-3 pt-0.5 text-xs">
+      <label class="flex flex-col gap-1">
+        <div class="flex justify-between">
+          <span class="text-[var(--muted-foreground)]">前移 X</span>
+          <span id="valX" class="font-mono tabular-nums font-medium">+195 mm</span>
+        </div>
+        <input id="slX" type="range" min="145" max="270" step="5" value="195" class="w-full accent-[var(--primary)] cursor-pointer" />
+      </label>
+      <label class="flex flex-col gap-1">
+        <div class="flex justify-between">
+          <span class="text-[var(--muted-foreground)]">高度 Z</span>
+          <span id="valZ" class="font-mono tabular-nums font-medium">+145 mm</span>
+        </div>
+        <input id="slZ" type="range" min="45" max="175" step="5" value="145" class="w-full accent-[var(--primary)] cursor-pointer" />
+      </label>
+      <label class="flex flex-col gap-1">
+        <div class="flex justify-between">
+          <span class="text-[var(--muted-foreground)]">下倾角</span>
+          <span id="valP" class="font-mono tabular-nums font-medium">25°</span>
+        </div>
+        <input id="slP" type="range" min="10" max="42" step="1" value="25" class="w-full accent-[var(--primary)] cursor-pointer" />
+      </label>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const slX = document.getElementById('slX');
+  const slZ = document.getElementById('slZ');
+  const slP = document.getElementById('slP');
+  const valX = document.getElementById('valX');
+  const valZ = document.getElementById('valZ');
+  const valP = document.getElementById('valP');
+  const statusBadge = document.getElementById('statusBadge');
+  const metricsBox = document.getElementById('metricsBox');
+
+  const Z_GROUND = 0.295; // base_link height in standing pose (m)
+  const HFOV = 87 * Math.PI / 180;
+  const VFOV = 58 * Math.PI / 180;
+
+  let state = {
+    x: 0.195, z: 0.145, pitch: 25,
+    yaw: 0.58, elev: 0.36, zoom: 1.0,
+    preset: 'A'
+  };
+
+  // Vector helpers
+  const sub = (a,b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+  const add = (a,b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]];
+  const cross = (a,b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+  const dot = (a,b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const norm = (a) => { const l=Math.hypot(a[0],a[1],a[2])||1e-9; return [a[0]/l,a[1]/l,a[2]/l]; };
+  const rotY = (v, rad) => {
+    const c = Math.cos(rad), s = Math.sin(rad);
+    return [c*v[0] + s*v[2], v[1], -s*v[0] + c*v[2]];
+  };
+
+  // Build shaded box faces (center in world coords with ground z=0, size [dx,dy,dz], optional pitchRad)
+  function addBox(faces, center, size, color, pitchRad = 0, alpha = 1.0, stroke = null) {
+    const [hx, hy, hz] = [size[0]/2, size[1]/2, size[2]/2];
+    const pts = [
+      [-hx,-hy,-hz],[hx,-hy,-hz],[hx,hy,-hz],[-hx,hy,-hz],
+      [-hx,-hy, hz],[hx,-hy, hz],[hx,hy, hz],[-hx,hy, hz]
+    ].map(p => add(pitchRad ? rotY(p, pitchRad) : p, center));
+    const idx = [
+      [0,3,2,1],[4,5,6,7],[0,1,5,4],
+      [2,3,7,6],[0,4,7,3],[1,2,6,5]
+    ];
+    for (const q of idx) {
+      faces.push({ pts: q.map(i => pts[i]), color, alpha, stroke });
+    }
+  }
+
+  // Build cylinder along X axis (for RS02 hip motors) or Y axis (joints)
+  function addCylinder(faces, center, radius, length, axis, color, segs = 14) {
+    const h = length / 2;
+    const ringA = [], ringB = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const ca = Math.cos(a) * radius, sa = Math.sin(a) * radius;
+      if (axis === 'x') {
+        ringA.push([center[0]-h, center[1]+ca, center[2]+sa]);
+        ringB.push([center[0]+h, center[1]+ca, center[2]+sa]);
+      } else {
+        ringA.push([center[0]+ca, center[1]-h, center[2]+sa]);
+        ringB.push([center[0]+ca, center[1]+h, center[2]+sa]);
+      }
+    }
+    for (let i = 0; i < segs; i++) {
+      const ni = (i + 1) % segs;
+      faces.push({ pts: [ringA[i], ringB[i], ringB[ni], ringA[ni]], color, alpha: 1.0 });
+    }
+    faces.push({ pts: [...ringA].reverse(), color, alpha: 1.0 });
+    faces.push({ pts: ringB, color, alpha: 1.0 });
+  }
+
+  // Build rectangular limb connecting p0 -> p1 with cross-section (thickX, thickY)
+  function addLimb(faces, p0, p1, wSide, wDepth, color) {
+    const dir = norm(sub(p1, p0));
+    const side = [0, 1, 0];
+    const perp = norm(cross(dir, side));
+    const off = (s, p) => [
+      side[0]*s*wSide/2 + perp[0]*p*wDepth/2,
+      side[1]*s*wSide/2 + perp[1]*p*wDepth/2,
+      side[2]*s*wSide/2 + perp[2]*p*wDepth/2
+    ];
+    const a = [add(p0,off(-1,-1)), add(p0,off(1,-1)), add(p0,off(1,1)), add(p0,off(-1,1))];
+    const b = [add(p1,off(-1,-1)), add(p1,off(1,-1)), add(p1,off(1,1)), add(p1,off(-1,1))];
+    const quads = [
+      [a[0],a[1],b[1],b[0]], [a[1],a[2],b[2],b[1]],
+      [a[2],a[3],b[3],b[2]], [a[3],a[0],b[0],b[3]],
+      [a[0],a[3],a[2],a[1]], [b[0],b[1],b[2],b[3]]
+    ];
+    for (const q of quads) faces.push({ pts: q, color, alpha: 1.0 });
+  }
+
+  // Exact mechanical clash & FOV occlusion check against measured Lope STL envelopes (base_link frame)
+  function evaluateMount(x, z, pitchDeg) {
+    const pRad = pitchDeg * Math.PI / 180;
+    // Sample D435i housing (25mm deep behind lens, 90mm wide, 25mm tall) + check against real front hip & body envelopes
+    let clashHip = false, clashBody = false, fovOccl = false;
+    // Front hip envelopes: x in [0.130, 0.224], |y| in [0.010, 0.086], z in [0.020, 0.102]
+    // Upper shell envelope: x in [-0.140, 0.145], |y| <= 0.112, z in [0.000, 0.168]
+    for (const dx of [-0.025, -0.012, 0.0]) {
+      for (const dy of [-0.045, -0.022, 0.0, 0.022, 0.045]) {
+        for (const dz of [-0.0125, 0.0, 0.0125]) {
+          const w = add(rotY([dx, dy, dz], pRad), [x, 0, z]);
+          if (w[0] > 0.129 && w[0] < 0.225 && Math.abs(w[1]) > 0.009 && Math.abs(w[1]) < 0.087 && w[2] > 0.019 && w[2] < 0.103) {
+            clashHip = true;
+          }
+          if (w[0] > -0.141 && w[0] < 0.146 && Math.abs(w[1]) < 0.113 && w[2] > -0.005 && w[2] < 0.169) {
+            clashBody = true;
+          }
+        }
+      }
+    }
+    // Check bottom-edge ray occlusion against front hip top-front corner (x=0.224, z=0.102)
+    const botAng = (pitchDeg + 29) * Math.PI / 180;
+    if (x < 0.224) {
+      const zAtHipTip = z - (0.224 - x) * Math.tan(botAng);
+      if (zAtHipTip < 0.103 && z > 0.020) fovOccl = true;
+    }
+    const zGround = z + Z_GROUND;
+    const dNear = zGround / Math.tan(botAng);
+    const nearX = x + dNear;
+    const aheadFrontToe = nearX - 0.184;
+    const topAng = 29 - pitchDeg;
+    return { clashHip, clashBody, fovOccl, zGround, nearX, aheadFrontToe, botDeg: -(pitchDeg+29), topDeg: topAng };
+  }
+
+  function getTheme() {
+    const cs = getComputedStyle(document.documentElement);
+    const isLight = document.documentElement.classList.contains('light');
+    return {
+      bg: isLight ? '#f4f6f9' : '#0d121a',
+      grid: isLight ? 'rgba(15,23,42,0.08)' : 'rgba(148,163,184,0.11)',
+      axis: isLight ? 'rgba(15,23,42,0.22)' : 'rgba(148,163,184,0.28)',
+      fg: cs.getPropertyValue('--foreground').trim() || (isLight ? '#0f172a' : '#e2e8f0'),
+      muted: cs.getPropertyValue('--muted-foreground').trim() || (isLight ? '#475569' : '#94a3b8'),
+      shellLight: isLight ? [232,235,240] : [224,227,232],
+      shellDark: isLight ? [68,82,96] : [58,72,86],
+      motor: isLight ? [92,108,124] : [86,102,118],
+      thigh: isLight ? [168,178,188] : [172,182,192],
+      calf: isLight ? [60,72,84] : [64,78,92],
+      foot: isLight ? [34,40,48] : [36,44,54],
+      bracket: [245,176,42],
+      camOk: [0,194,238],
+      camWarn: [245,158,11],
+      camBad: [239,68,68],
+      blindFill: isLight ? 'rgba(239,68,68,0.10)' : 'rgba(248,113,113,0.12)',
+      fovFill: isLight ? 'rgba(2,132,199,0.16)' : 'rgba(0,212,255,0.16)',
+      fovLine: isLight ? '#0284c7' : '#22d3ee',
+      fovBadLine: '#ef4444',
+    };
+  }
+
+  function buildScene(th, evalRes) {
+    const faces = [];
+    // 1. Lope chassis (exact measured URDF/STL dimensions)
+    // Lower dark belly shell
+    addBox(faces, [0.003, 0, Z_GROUND + 0.028], [0.278, 0.224, 0.056], th.shellDark);
+    // Main side armor
+    addBox(faces, [0.004, 0, Z_GROUND + 0.088], [0.281, 0.226, 0.072], th.shellLight);
+    // Curved/stepped upper white canopy (x: -140..+145, z: 105..165)
+    addBox(faces, [0.002, 0, Z_GROUND + 0.140], [0.268, 0.200, 0.044], th.shellLight);
+    // Front & rear panels
+    addBox(faces, [0.134, 0, Z_GROUND + 0.064], [0.008, 0.214, 0.128], th.shellDark);
+    addBox(faces, [-0.134, 0, Z_GROUND + 0.064], [0.008, 0.214, 0.112], th.shellDark);
+
+    // 2. Four RS02 hip motors (protruding forward x=+130..+224 & rearward x=-224..-130!)
+    for (const sx of [1, -1]) {
+      for (const sy of [1, -1]) {
+        // Hip motor housing cylinder along X: radius 41mm, length 94mm (x=130..224, y=±48mm -> inner edge y=±7..10mm!)
+        addCylinder(faces, [sx * 0.177, sy * 0.050, Z_GROUND + 0.060], 0.040, 0.094, 'x', th.motor, 12);
+        // Thigh motor drum along Y at x=±184mm
+        addCylinder(faces, [sx * 0.184, sy * 0.110, Z_GROUND + 0.060], 0.036, 0.044, 'y', th.shellDark, 12);
+
+        // Exact standing legs (hip -> knee -> foot)
+        const hip = [sx * 0.184, sy * 0.126, Z_GROUND + 0.060];
+        const knee = [sx * 0.184 - 0.118, sy * 0.126, 0.182];
+        const foot = [sx * 0.184, sy * 0.126, 0.032];
+        addLimb(faces, hip, knee, 0.028, 0.044, th.thigh);
+        addLimb(faces, knee, foot, 0.024, 0.032, th.calf);
+        addCylinder(faces, foot, 0.032, 0.036, 'y', th.foot, 10);
+      }
+    }
+
+    // 3. Mounting bracket connecting D435i to Lope chassis cleanly
+    const pRad = state.pitch * Math.PI / 180;
+    const lensW = [state.x, 0, state.z + Z_GROUND];
+    const camBack = add(rotY([-0.024, 0, 0], pRad), lensW);
+    if (state.z >= 0.112) {
+      // Forehead brow bracket anchoring onto upper canopy (x=0.125, z=0.140)
+      const anchor = [0.125, 0, Z_GROUND + Math.min(0.155, state.z)];
+      addLimb(faces, anchor, camBack, 0.052, 0.012, th.bracket);
+      addBox(faces, [0.128, 0, Z_GROUND + 0.158], [0.036, 0.068, 0.010], th.bracket);
+    } else {
+      // Front-panel center slot bridge bracket (16mm narrow bridge fits in the 20mm gap between front hips!)
+      const anchor = [0.132, 0, Z_GROUND + state.z];
+      addLimb(faces, anchor, camBack, 0.016, 0.022, th.bracket);
+    }
+
+    // 4. RealSense D435i 3D housing (90mm W x 25mm H x 25mm D)
+    const camColor = (evalRes.clashHip || evalRes.clashBody) ? th.camBad : (evalRes.fovOccl ? th.camWarn : th.camOk);
+    const camCenter = add(rotY([-0.0125, 0, 0], pRad), lensW);
+    addBox(faces, camCenter, [0.025, 0.090, 0.025], camColor, pRad, 1.0, 'rgba(255,255,255,0.45)');
+    // Dark front glass bezel
+    const glassCenter = add(rotY([0.001, 0, 0], pRad), lensW);
+    addBox(faces, glassCenter, [0.003, 0.080, 0.016], [22,28,36], pRad, 1.0);
+
+    return { faces, lensW, pRad };
+  }
+
+  function project(p, W, H) {
+    // Center around (0.16, 0, 0.25) so robot + forward FOV both frame cleanly
+    const cx = p[0] - 0.16, cy = p[1], cz = p[2] - 0.24;
+    const cyaw = Math.cos(state.yaw), syaw = Math.sin(state.yaw);
+    const cel = Math.cos(state.elev), sel = Math.sin(state.elev);
+    // Rotate around Z by yaw, then tilt by elev
+    const x1 = cyaw * cx - syaw * cy;
+    const y1 = syaw * cx + cyaw * cy;
+    const z1 = cz;
+    const x2 = x1;
+    const y2 = cel * y1 + sel * z1;
+    const z2 = -sel * y1 + cel * z1;
+    // Perspective projection (camera looking along +Y2)
+    const camDist = 1.65 / state.zoom;
+    const depth = camDist - y2;
+    const scale = Math.min(W, H) * 1.18 / Math.max(0.25, depth);
+    return { sx: W * 0.48 + x2 * scale, sy: H * 0.54 - z2 * scale, depth };
+  }
+
+  function draw() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = cv.getBoundingClientRect();
+    const W = Math.max(300, Math.round(rect.width));
+    const H = Math.max(240, Math.round(rect.height));
+    if (cv.width !== W * dpr || cv.height !== H * dpr) {
+      cv.width = W * dpr; cv.height = H * dpr;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const th = getTheme();
+    const ev = evaluateMount(state.x, state.z, state.pitch);
+    ctx.fillStyle = th.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // 1. Ground grid (z = 0)
+    ctx.strokeStyle = th.grid;
+    ctx.lineWidth = 1;
+    for (let gx = -0.4; gx <= 1.101; gx += 0.1) {
+      const a = project([gx, -0.5, 0], W, H), b = project([gx, 0.5, 0], W, H);
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    }
+    for (let gy = -0.5; gy <= 0.501; gy += 0.1) {
+      const a = project([-0.4, gy, 0], W, H), b = project([1.1, gy, 0], W, H);
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    }
+
+    // 2. Ground blind zone band (front foot x=0.184 to near visible edge ev.nearX)
+    const nearClamped = Math.min(1.08, ev.nearX);
+    if (nearClamped > 0.184) {
+      const bz = [[0.184,-0.24,0.001],[nearClamped,-0.24,0.001],[nearClamped,0.24,0.001],[0.184,0.24,0.001]].map(p => project(p, W, H));
+      ctx.fillStyle = th.blindFill;
+      ctx.beginPath();
+      bz.forEach((pt, i) => i ? ctx.lineTo(pt.sx, pt.sy) : ctx.moveTo(pt.sx, pt.sy));
+      ctx.closePath(); ctx.fill();
+    }
+
+    // 3. Build & depth-sort solid robot + camera faces
+    const { faces, lensW, pRad } = buildScene(th, ev);
+    const lightDir = norm([0.45, -0.55, 0.72]);
+    const renderList = [];
+    for (const f of faces) {
+      const proj = f.pts.map(p => project(p, W, H));
+      const avgD = proj.reduce((s, p) => s + p.depth, 0) / proj.length;
+      const n = norm(cross(sub(f.pts[1], f.pts[0]), sub(f.pts[2], f.pts[0])));
+      const lum = 0.42 + 0.58 * Math.abs(dot(n, lightDir));
+      const r = Math.min(255, Math.round(f.color[0] * lum));
+      const g = Math.min(255, Math.round(f.color[1] * lum));
+      const b = Math.min(255, Math.round(f.color[2] * lum));
+      renderList.push({ proj, avgD, fill: `rgba(${r},${g},${b},${f.alpha})`, stroke: f.stroke });
+    }
+    renderList.sort((a, b) => b.avgD - a.avgD);
+
+    for (const item of renderList) {
+      ctx.beginPath();
+      item.proj.forEach((pt, i) => i ? ctx.lineTo(pt.sx, pt.sy) : ctx.moveTo(pt.sx, pt.sy));
+      ctx.closePath();
+      ctx.fillStyle = item.fill;
+      ctx.fill();
+      ctx.strokeStyle = item.stroke || 'rgba(0,0,0,0.12)';
+      ctx.lineWidth = item.stroke ? 0.9 : 0.45;
+      ctx.stroke();
+    }
+
+    // 4. Translucent 87° x 58° FOV frustum clipped cleanly to ground z = 0
+    const fLen = 0.78;
+    const thTan = Math.tan(HFOV / 2) * fLen;
+    const tvTan = Math.tan(VFOV / 2) * fLen;
+    const corners = [
+      [fLen,  thTan,  tvTan],
+      [fLen, -thTan,  tvTan],
+      [fLen, -thTan, -tvTan],
+      [fLen,  thTan, -tvTan],
+    ].map(c => {
+      const cw = add(rotY(c, pRad), lensW);
+      const d = sub(cw, lensW);
+      if (cw[2] < 0 && d[2] < -1e-6) {
+        const t = -lensW[2] / d[2];
+        return [lensW[0] + d[0]*t, lensW[1] + d[1]*t, 0];
+      }
+      return cw;
+    });
+
+    const pLens = project(lensW, W, H);
+    const pC = corners.map(c => project(c, W, H));
+    const hasErr = ev.clashHip || ev.clashBody;
+    ctx.fillStyle = hasErr ? 'rgba(239,68,68,0.14)' : th.fovFill;
+    for (let i = 0; i < 4; i++) {
+      const ni = (i + 1) % 4;
+      ctx.beginPath();
+      ctx.moveTo(pLens.sx, pLens.sy);
+      ctx.lineTo(pC[i].sx, pC[i].sy);
+      ctx.lineTo(pC[ni].sx, pC[ni].sy);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = hasErr ? th.fovBadLine : th.fovLine;
+    ctx.lineWidth = 1.35;
+    for (let i = 0; i < 4; i++) {
+      const ni = (i + 1) % 4;
+      ctx.beginPath(); ctx.moveTo(pLens.sx, pLens.sy); ctx.lineTo(pC[i].sx, pC[i].sy); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(pC[i].sx, pC[i].sy); ctx.lineTo(pC[ni].sx, pC[ni].sy); ctx.stroke();
+    }
+    // Optical axis dashed line to ground
+    const optDir = rotY([1, 0, 0], pRad);
+    const tOpt = optDir[2] < -1e-4 ? Math.min(0.95, -lensW[2] / optDir[2]) : 0.85;
+    const pOpt = project([lensW[0]+optDir[0]*tOpt, 0, lensW[2]+optDir[2]*tOpt], W, H);
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(pLens.sx, pLens.sy); ctx.lineTo(pOpt.sx, pOpt.sy); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Ground near-edge marker
+    const pNear = project([nearClamped, 0, 0], W, H);
+    ctx.fillStyle = hasErr ? th.fovBadLine : th.fovLine;
+    ctx.beginPath(); ctx.arc(pNear.sx, pNear.sy, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.fillText(`近端盲区 ${Math.round(ev.aheadFrontToe*1000)}mm`, pNear.sx + 6, pNear.sy + 4);
+
+    // Update UI readouts
+    valX.textContent = `+${Math.round(state.x*1000)} mm`;
+    valZ.textContent = `+${Math.round(state.z*1000)} mm`;
+    valP.textContent = `${state.pitch}°`;
+
+    if (ev.clashHip) {
+      statusBadge.textContent = '碰撞前髋电机';
+      statusBadge.className = 'absolute top-2 left-2 px-2 py-0.5 rounded text-xs font-medium pointer-events-none bg-red-500/20 text-red-400 border border-red-500/40';
+    } else if (ev.clashBody) {
+      statusBadge.textContent = '侵入机身外壳';
+      statusBadge.className = 'absolute top-2 left-2 px-2 py-0.5 rounded text-xs font-medium pointer-events-none bg-red-500/20 text-red-400 border border-red-500/40';
+    } else if (ev.fovOccl) {
+      statusBadge.textContent = '底缘轻遮前髋';
+      statusBadge.className = 'absolute top-2 left-2 px-2 py-0.5 rounded text-xs font-medium pointer-events-none bg-amber-500/20 text-amber-400 border border-amber-500/40';
+    } else {
+      statusBadge.textContent = '零干涉 · 零遮挡';
+      statusBadge.className = 'absolute top-2 left-2 px-2 py-0.5 rounded text-xs font-medium pointer-events-none bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
+    }
+
+    metricsBox.innerHTML =
+      `<div>离地 <span class="font-semibold">${Math.round(ev.zGround*1000)}</span> mm</div>` +
+      `<div>视场 <span class="font-semibold">${ev.botDeg}° ~ ${ev.topDeg>=0?'+':''}${ev.topDeg}°</span></div>` +
+      `<div>近点 <span class="font-semibold">x=+${Math.round(ev.nearX*1000)}</span> mm</div>`;
+
+    // Highlight active preset button
+    for (const [id, key] of [['presetA','A'], ['presetB','B'], ['presetOld','OLD']]) {
+      const btn = document.getElementById(id);
+      const active = state.preset === key;
+      btn.className = active
+        ? 'px-2.5 py-1 rounded-md border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium cursor-pointer'
+        : 'px-2.5 py-1 rounded-md border border-[var(--card-border)] bg-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)] text-xs font-medium cursor-pointer';
+    }
+  }
+
+  function applyPreset(key, xMm, zMm, pitch) {
+    state.preset = key;
+    state.x = xMm / 1000; state.z = zMm / 1000; state.pitch = pitch;
+    slX.value = xMm; slZ.value = zMm; slP.value = pitch;
+    draw();
+  }
+
+  document.getElementById('presetA').onclick = () => applyPreset('A', 195, 145, 25);
+  document.getElementById('presetB').onclick = () => applyPreset('B', 255, 70, 25);
+  document.getElementById('presetOld').onclick = () => applyPreset('OLD', 200, 80, 25);
+
+  const views = {
+    iso: { yaw: 0.58, elev: 0.36, zoom: 1.0 },
+    side: { yaw: 0.0, elev: 0.0, zoom: 1.05 },
+    front: { yaw: Math.PI/2, elev: 0.14, zoom: 1.45 },
+    top: { yaw: 0.0, elev: Math.PI/2 - 0.01, zoom: 0.92 },
+  };
+  document.querySelectorAll('.view-btn').forEach(btn => {
+    btn.onclick = () => { Object.assign(state, views[btn.dataset.view]); draw(); };
+  });
+
+  slX.oninput = () => { state.preset = ''; state.x = +slX.value / 1000; draw(); };
+  slZ.oninput = () => { state.preset = ''; state.z = +slZ.value / 1000; draw(); };
+  slP.oninput = () => { state.preset = ''; state.pitch = +slP.value; draw(); };
+
+  // Orbit drag & wheel zoom
+  let dragging = false, lx = 0, ly = 0;
+  cv.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    state.yaw += (e.clientX - lx) * 0.01;
+    state.elev = Math.max(-0.15, Math.min(Math.PI/2 - 0.01, state.elev + (e.clientY - ly) * 0.01));
+    lx = e.clientX; ly = e.clientY;
+    draw();
+  });
+  cv.addEventListener('pointerup', () => { dragging = false; });
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    state.zoom = Math.max(0.65, Math.min(2.2, state.zoom * (e.deltaY > 0 ? 0.92 : 1.08)));
+    draw();
+  }, { passive: false });
+
+  window.addEventListener('resize', draw);
+  window.addEventListener('themechange', draw);
+  draw();
+})();
+</script>
+</body>
+</html>

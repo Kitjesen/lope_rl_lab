@@ -22,10 +22,12 @@ class DepthConvBackbone(nn.Module):
         image_shape: tuple[int, int] = (36, 64),
         feature_dim: int = 128,
         activation: str = "elu",
+        use_layernorm: bool = False,
     ) -> None:
         super().__init__()
         self.image_shape = (int(image_shape[0]), int(image_shape[1]))
         self.feature_dim = int(feature_dim)
+        self.use_layernorm = bool(use_layernorm)
         act_cls = nn.ELU if activation.lower() == "elu" else nn.ReLU
         self.conv = nn.Sequential(
             nn.Conv2d(1, 32, kernel_size=5, stride=2, padding=2),
@@ -41,10 +43,11 @@ class DepthConvBackbone(nn.Module):
         with torch.no_grad():
             dummy = torch.zeros(1, 1, self.image_shape[0], self.image_shape[1])
             flat_dim = int(self.conv(dummy).shape[-1])
-        self.proj = nn.Sequential(
-            nn.Linear(flat_dim, self.feature_dim),
-            act_cls(),
-        )
+        proj_layers: list[nn.Module] = [nn.Linear(flat_dim, self.feature_dim)]
+        if self.use_layernorm:
+            proj_layers.append(nn.LayerNorm(self.feature_dim))
+        proj_layers.append(act_cls())
+        self.proj = nn.Sequential(*proj_layers)
 
     def forward(self, depth: torch.Tensor) -> torch.Tensor:
         if depth.ndim == 3:

@@ -17,7 +17,9 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_FEET_AIR_TIME_MIN_S,
     VISION_HIGH_PLATFORM_HEIGHT_RANGE_M,
     VISION_STAIRS_BASE_HEIGHT_TARGET_M,
+    VISION_STAIRS_FEET_AIR_TIME_MIN_S,
 )
+from lope_rl_lab.tasks.vision.mdp.observations import height_scanner_base_xy
 
 _CLIMB_NAMES = ("high_platform", "box_up_down")
 _PIT_NAMES = ("gap", "stepping_stones")
@@ -150,13 +152,9 @@ def _scan_body_and_forward_terrain(env) -> tuple[torch.Tensor, torch.Tensor]:
     cache_key = "_lope_vision_scan_masks"
     masks = getattr(env, cache_key, None)
     if masks is None:
-        starts = tensor(sensor.ray_starts)
-        if starts.ndim == 3:
-            starts = starts[0]
-        # Note: sensor.ray_starts are in sensor local frame; sensor offset x = +0.50 m!
-        ox = float(sensor.cfg.offset.pos[0])
-        xs = starts[:, 0] + ox
-        ys = starts[:, 1]
+        xy = height_scanner_base_xy(sensor)
+        xs = xy[:, 0]
+        ys = xy[:, 1]
         under_body = (xs >= -0.22) & (xs <= 0.22) & (ys.abs() <= 0.16)
         forward_wall = (xs >= -0.25) & (xs <= 0.90) & (ys.abs() <= 0.35)
         masks = (under_body, forward_wall)
@@ -408,13 +406,19 @@ def vision_feet_air_time(
     sensor = env.scene.sensors[sensor_cfg.name]
     first = tensor(sensor.compute_first_contact(env.step_dt))[:, sensor_cfg.body_ids]
     air_t = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
+    is_stairs = env_is_stairs(env)
+    min_air = torch.where(
+        is_stairs.unsqueeze(1),
+        torch.full_like(air_t, VISION_STAIRS_FEET_AIR_TIME_MIN_S),
+        torch.full_like(air_t, VISION_FEET_AIR_TIME_MIN_S),
+    )
     capped = torch.minimum(air_t, torch.full_like(air_t, VISION_FEET_AIR_TIME_MAX_S))
-    rew = torch.sum((capped - VISION_FEET_AIR_TIME_MIN_S) * first, dim=1)
+    rew = torch.sum((capped - min_air) * first, dim=1)
 
     cmd = tensor(env.command_manager.get_command(command_name))
     moving = torch.linalg.vector_norm(cmd, dim=1) > 0.12
     allowed = moving & (~is_active_climb_zone(env)) & (~env_is_pit_terrain(env))
-    scale = torch.where(env_is_stairs(env), torch.full_like(rew, 0.35), torch.ones_like(rew))
+    scale = torch.where(is_stairs, torch.full_like(rew, 0.35), torch.ones_like(rew))
     return torch.where(allowed, rew * scale, torch.zeros_like(rew))
 
 

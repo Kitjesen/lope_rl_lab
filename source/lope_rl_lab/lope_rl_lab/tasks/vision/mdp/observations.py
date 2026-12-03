@@ -1,4 +1,4 @@
-"""Observations for Lope Vision Parkour: 273-D forward height scan, 361-D critic, and noisy D435i depth."""
+"""Observations for Lope Vision: 273-D height scan, 361-D critic, 4-D foot clearance, and noisy D435i depth."""
 from __future__ import annotations
 
 import torch
@@ -6,30 +6,46 @@ from go2_rl_lab.tasks.mixed.mdp.observations import foot_contact_force_norm
 from go2_rl_lab.utils.height_scan import ray_caster_height_scan
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
 
-from lope_rl_lab.assets.lope_cfg import FOOT_BODIES, JOINT_NAMES
+from lope_rl_lab.assets.lope_cfg import FOOT_BODIES, FOOT_SPHERE_RADIUS_M, JOINT_NAMES
 from lope_rl_lab.tasks.locomotion.mdp.observations import _command, _joint_ids, foot_indices, tensor
 from lope_rl_lab.tasks.vision.config import (
     VISION_CRITIC_DIM,
-    VISION_DEPTH_DROPOUT_PROB,
+    VISION_DEPTH_BLACKOUT_PROB,
+    VISION_DEPTH_FREEZE_PROB,
     VISION_DEPTH_HEIGHT,
-    VISION_DEPTH_HOLE_COUNT,
-    VISION_DEPTH_HOLE_MAX_PX,
     VISION_DEPTH_LATENCY_STEPS,
     VISION_DEPTH_MAX_M,
     VISION_DEPTH_MIN_M,
-    VISION_DEPTH_NOISE_BASE_M,
-    VISION_DEPTH_NOISE_QUAD_M,
     VISION_DEPTH_WIDTH,
-    VISION_HEIGHT_CLAMP,
+    VISION_FOOT_CLEARANCE_DIM,
     VISION_HEIGHT_OFFSET_M,
     VISION_HEIGHT_RAYS,
 )
+from lope_rl_lab.tasks.vision.mdp.depth_utils import (
+    apply_depth_frame_faults,
+    clamp_vision_height_scan,
+    compute_foot_clearance_from_height_scan,
+    compute_height_scan_ray_weights,
+    corrupt_depth_meters,
+    normalize_depth_meters,
+)
 
 
-def clamp_vision_height_scan(raw_scan: torch.Tensor) -> torch.Tensor:
-    """Clamp forward height scan ``root_z - hit_z - 0.50`` to ``[-1.5, 1.5]`` (resolves walls AND chasms)."""
-    lo, hi = VISION_HEIGHT_CLAMP
-    return torch.nan_to_num(raw_scan, nan=hi, posinf=hi, neginf=lo).clamp(lo, hi)
+def height_scanner_base_xy(sensor) -> torch.Tensor:
+    """Return ``(M, 2)`` ray XY coordinates in yaw-aligned ``base_link`` frame without double-adding sensor offset."""
+    starts = tensor(sensor.ray_starts)
+    if starts.ndim == 3:
+        starts = starts[0]
+    xy = starts[:, :2].clone()
+    ox = float(sensor.cfg.offset.pos[0])
+    oy = float(sensor.cfg.offset.pos[1])
+    mean_x = float(xy[:, 0].mean().item())
+    mean_y = float(xy[:, 1].mean().item())
+    if abs(ox) > 1.0e-3 and abs(mean_x) < 0.5 * abs(ox):
+        xy[:, 0] = xy[:, 0] + ox
+    if abs(oy) > 1.0e-3 and abs(mean_y) < 0.5 * abs(oy):
+        xy[:, 1] = xy[:, 1] + oy
+    return xy
 
 
 def vision_height_scan(env) -> torch.Tensor:
@@ -38,6 +54,37 @@ def vision_height_scan(env) -> torch.Tensor:
     result = clamp_vision_height_scan(raw)
     if result.shape != (env.num_envs, VISION_HEIGHT_RAYS):
         raise RuntimeError(f"Expected vision height_scan [N,{VISION_HEIGHT_RAYS}], got {tuple(result.shape)}")
+    return result
+
+
+def vision_foot_clearance(env) -> torch.Tensor:
+    """4-D privileged foot ground clearance ``(FR, FL, RR, RL)`` sampled from nearest ``height_scanner`` ray."""
+    robot = env.scene["robot"]
+    if not hasattr(env, "_lope_robot_foot_ids"):
+        env._lope_robot_foot_ids = foot_indices(robot.body_names)
+        if [robot.body_names[i] for i in env._lope_robot_foot_ids] != list(FOOT_BODIES):
+            raise RuntimeError("Robot foot body order must be FR, FL, RR, RL")
+    sensor = env.scene["height_scanner"]
+    ray_xy = getattr(env, "_lope_vision_ray_xy_base", None)
+    if ray_xy is None:
+        ray_xy = height_scanner_base_xy(sensor)
+        env._lope_vision_ray_xy_base = ray_xy
+
+    foot_pos_w = tensor(robot.data.body_pos_w)[:, env._lope_robot_foot_ids, :]
+    root_pos_w = tensor(robot.data.root_pos_w)
+    heading_w = tensor(robot.data.heading_w)
+    ray_hits_z = tensor(sensor.data.ray_hits_w)[..., 2]
+
+    result = compute_foot_clearance_from_height_scan(
+        foot_pos_w=foot_pos_w,
+        root_pos_w=root_pos_w,
+        heading_w=heading_w,
+        ray_xy_base=ray_xy,
+        ray_hits_z=ray_hits_z,
+        foot_radius_m=FOOT_SPHERE_RADIUS_M,
+    )
+    if result.shape != (env.num_envs, VISION_FOOT_CLEARANCE_DIM):
+        raise RuntimeError(f"Expected foot_clearance [N,{VISION_FOOT_CLEARANCE_DIM}], got {tuple(result.shape)}")
     return result
 
 
@@ -79,59 +126,8 @@ def vision_critic_frame(env) -> torch.Tensor:
     return result
 
 
-def normalize_depth_meters(
-    depth_m: torch.Tensor,
-    min_depth_m: float = VISION_DEPTH_MIN_M,
-    max_depth_m: float = VISION_DEPTH_MAX_M,
-) -> torch.Tensor:
-    """Clip pinhole depth in meters to ``[min_depth_m, max_depth_m]`` and map linearly to ``[-0.5, +0.5]``."""
-    clean = torch.nan_to_num(depth_m, nan=max_depth_m, posinf=max_depth_m, neginf=min_depth_m)
-    clipped = clean.clamp(min=float(min_depth_m), max=float(max_depth_m))
-    span = max(1.0e-6, float(max_depth_m) - float(min_depth_m))
-    return (clipped - float(min_depth_m)) / span - 0.5
-
-
-def corrupt_depth_meters(
-    depth_m: torch.Tensor,
-    *,
-    noise_base_m: float = VISION_DEPTH_NOISE_BASE_M,
-    noise_quad_m: float = VISION_DEPTH_NOISE_QUAD_M,
-    dropout_prob: float = VISION_DEPTH_DROPOUT_PROB,
-    hole_count: int = VISION_DEPTH_HOLE_COUNT,
-    hole_max_px: int = VISION_DEPTH_HOLE_MAX_PX,
-    min_depth_m: float = VISION_DEPTH_MIN_M,
-    max_depth_m: float = VISION_DEPTH_MAX_M,
-) -> torch.Tensor:
-    """Apply realistic RealSense D435i stereo depth noise, random pixel dropouts, and small occlusion patches."""
-    d = torch.nan_to_num(depth_m, nan=max_depth_m, posinf=max_depth_m, neginf=min_depth_m).clamp(min_depth_m, max_depth_m)
-    # Distance-dependent stereo triangulation Gaussian noise: sigma(d) = base + quad * d^2
-    if noise_base_m > 0.0 or noise_quad_m > 0.0:
-        sigma = float(noise_base_m) + float(noise_quad_m) * (d * d)
-        d = d + torch.randn_like(d) * sigma
-    # Random per-pixel stereo invalidation (clipped to max range)
-    if dropout_prob > 0.0:
-        drop_mask = torch.rand_like(d) < float(dropout_prob)
-        d = torch.where(drop_mask, torch.full_like(d, max_depth_m), d)
-    # Random small rectangular stereo holes (shared vectorized patches across batch)
-    if hole_count > 0 and hole_max_px > 0 and d.ndim == 4:
-        n, _, h, w = d.shape
-        out = d.clone()
-        for _ in range(int(hole_count)):
-            apply_env = torch.rand(n, device=d.device) < 0.35
-            if not bool(apply_env.any()):
-                continue
-            ph = int(torch.randint(1, int(hole_max_px) + 1, (1,)).item())
-            pw = int(torch.randint(1, int(hole_max_px) + 1, (1,)).item())
-            y0 = int(torch.randint(0, max(1, h - ph + 1), (1,)).item())
-            x0 = int(torch.randint(0, max(1, w - pw + 1), (1,)).item())
-            fill_val = float(max_depth_m) if bool(torch.rand(1).item() < 0.7) else float(min_depth_m)
-            out[apply_env, :, y0 : y0 + ph, x0 : x0 + pw] = fill_val
-        d = out
-    return d.clamp(min_depth_m, max_depth_m)
-
-
 class VisionDepthObservation(ManagerTermBase):
-    """Stateful D435i depth observation with optional RealSense noise and 0..2 step pipeline latency."""
+    """Stateful D435i depth observation with stereo noise, 5% frame freeze, 1% blackout, and 0..2 step latency."""
 
     def __init__(self, cfg, env):
         super().__init__(cfg, env)
@@ -139,11 +135,14 @@ class VisionDepthObservation(ManagerTermBase):
         self.enable_noise: bool = bool(cfg.params.get("enable_noise", True))
         self.min_depth_m: float = float(cfg.params.get("min_depth_m", VISION_DEPTH_MIN_M))
         self.max_depth_m: float = float(cfg.params.get("max_depth_m", VISION_DEPTH_MAX_M))
+        self.freeze_prob: float = float(cfg.params.get("freeze_prob", VISION_DEPTH_FREEZE_PROB))
+        self.blackout_prob: float = float(cfg.params.get("blackout_prob", VISION_DEPTH_BLACKOUT_PROB))
         lat_lo, lat_hi = cfg.params.get("latency_steps", VISION_DEPTH_LATENCY_STEPS)
         self.lat_lo = int(lat_lo)
         self.lat_hi = int(lat_hi)
         self.ring_len = max(1, self.lat_hi + 1)
         self._ring: torch.Tensor | None = None
+        self._prev_norm: torch.Tensor | None = None
         self._env_latency: torch.Tensor | None = None
 
     def _ensure_buffers(self, frame: torch.Tensor) -> None:
@@ -151,6 +150,7 @@ class VisionDepthObservation(ManagerTermBase):
             return
         n = frame.shape[0]
         self._ring = frame.unsqueeze(0).repeat(self.ring_len, 1, 1, 1, 1).clone()
+        self._prev_norm = frame.clone()
         self._env_latency = torch.zeros(n, dtype=torch.long, device=frame.device)
         if self.enable_noise and self.lat_hi > self.lat_lo:
             self._env_latency.random_(self.lat_lo, self.lat_hi + 1)
@@ -174,8 +174,9 @@ class VisionDepthObservation(ManagerTermBase):
             )
         else:
             self._env_latency[idx] = self.lat_lo if self.enable_noise else 0
-        # Zero ring entries for reset envs; next __call__ populates fresh frame cleanly
         self._ring[:, idx] = 0.0
+        if self._prev_norm is not None:
+            self._prev_norm[idx] = 0.0
 
     def __call__(
         self,
@@ -185,6 +186,8 @@ class VisionDepthObservation(ManagerTermBase):
         min_depth_m: float = VISION_DEPTH_MIN_M,
         max_depth_m: float = VISION_DEPTH_MAX_M,
         latency_steps: tuple[int, int] = VISION_DEPTH_LATENCY_STEPS,
+        freeze_prob: float = VISION_DEPTH_FREEZE_PROB,
+        blackout_prob: float = VISION_DEPTH_BLACKOUT_PROB,
     ) -> torch.Tensor:
         cam = env.scene[sensor_name]
         raw = tensor(cam.data.output["distance_to_image_plane"])
@@ -212,13 +215,26 @@ class VisionDepthObservation(ManagerTermBase):
         norm = normalize_depth_meters(depth_m, min_depth_m=min_depth_m, max_depth_m=max_depth_m)
 
         self._ensure_buffers(norm)
-        assert self._ring is not None and self._env_latency is not None
+        assert self._ring is not None and self._env_latency is not None and self._prev_norm is not None
+
+        fresh = env.episode_length_buf == 0
+        if enable_noise and (freeze_prob > 0.0 or blackout_prob > 0.0):
+            norm, updated_prev = apply_depth_frame_faults(
+                norm,
+                self._prev_norm,
+                fresh,
+                freeze_prob=freeze_prob,
+                blackout_prob=blackout_prob,
+            )
+            self._prev_norm.copy_(updated_prev)
+        else:
+            self._prev_norm.copy_(norm)
+
         if self.ring_len > 1:
             self._ring = torch.roll(self._ring, shifts=1, dims=0)
         self._ring[0].copy_(norm)
 
         # On freshly reset envs (episode_length_buf == 0), fill entire ring with current frame so zero-padding never leaks
-        fresh = env.episode_length_buf == 0
         if bool(fresh.any()):
             self._ring[:, fresh] = norm[fresh].unsqueeze(0)
 
@@ -228,9 +244,14 @@ class VisionDepthObservation(ManagerTermBase):
 
 __all__ = [
     "VisionDepthObservation",
+    "apply_depth_frame_faults",
     "clamp_vision_height_scan",
+    "compute_foot_clearance_from_height_scan",
+    "compute_height_scan_ray_weights",
     "corrupt_depth_meters",
+    "height_scanner_base_xy",
     "normalize_depth_meters",
     "vision_critic_frame",
+    "vision_foot_clearance",
     "vision_height_scan",
 ]

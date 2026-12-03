@@ -1,4 +1,4 @@
-"""Exact sagittal left-right symmetry for Lope Vision Parkour (proprio + 273-D height scan + depth flip)."""
+"""Exact sagittal left-right symmetry for Lope Vision (proprio + 273-D height scan + depth flip + foot clearance)."""
 from __future__ import annotations
 
 import torch
@@ -8,6 +8,7 @@ from lope_rl_lab.assets.lope_cfg import FOOT_PERM, JOINT_NAMES, JOINT_PERM, JOIN
 from lope_rl_lab.tasks.vision.config import (
     VISION_CRITIC_DIM,
     VISION_CRITIC_PROPRIO_DIM,
+    VISION_FOOT_CLEARANCE_DIM,
     VISION_FRAME_DIM,
     VISION_HEIGHT_RAYS,
     VISION_HISTORY_LENGTH,
@@ -21,7 +22,7 @@ def _as_tensor(value) -> torch.Tensor:
 
 
 class LopeVisionSymmetry:
-    """Mirror Lope observations (including 273-D height scan & front depth image) and 12-DoF actions."""
+    """Mirror Lope observations (including 273-D height scan, front depth image & 4-D foot clearance) and 12-DoF actions."""
 
     def __init__(self, env=None, height_perm: list[int] | None = None) -> None:
         if height_perm is not None:
@@ -57,6 +58,13 @@ class LopeVisionSymmetry:
         if value.shape[-1] != 12:
             raise ValueError(f"Expected 12-DoF action stds, got {value.shape[-1]}")
         return value.index_select(-1, torch.tensor(JOINT_PERM, device=value.device))
+
+    @staticmethod
+    def mirror_foot_clearance(value: torch.Tensor) -> torch.Tensor:
+        if value.shape[-1] != VISION_FOOT_CLEARANCE_DIM:
+            raise ValueError(f"Expected {VISION_FOOT_CLEARANCE_DIM}-D foot_clearance, got {value.shape[-1]}")
+        feet = torch.tensor(FOOT_PERM, device=value.device)
+        return value.index_select(-1, feet)
 
     def mirror_frame(self, value: torch.Tensor) -> torch.Tensor:
         if value.shape[-1] != VISION_FRAME_DIM:
@@ -125,6 +133,8 @@ class LopeVisionSymmetry:
                 out[key] = self.mirror_critic(val)
             elif key == "depth":
                 out[key] = self.mirror_depth(val)
+            elif key == "foot_clearance":
+                out[key] = self.mirror_foot_clearance(val)
             else:
                 raise ValueError(f"Unknown Lope vision observation group: {key!r}")
         return out
