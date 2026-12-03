@@ -55,6 +55,7 @@ class LopeClimbVelCommand(LopeVelCommand):
         self.desired_yaw = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.summit_reached = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.wall_recoil_m = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        self.wall_base_pause_s = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
 
     def _resolve_env_ids(self, env_ids: Sequence[int] | slice | None):
         if env_ids is None or isinstance(env_ids, slice):
@@ -83,6 +84,7 @@ class LopeClimbVelCommand(LopeVelCommand):
             self.z_ratchet_delta[resolved] = 0.0
             self.summit_reached[resolved] = False
             self.wall_recoil_m[resolved] = 0.0
+            self.wall_base_pause_s[resolved] = 0.0
         result = super().reset(env_ids)
         if hasattr(self, "desired_yaw") and len(resolved) > 0:
             self.desired_yaw[resolved] = tensor(self.robot.data.heading_w)[resolved]

@@ -41,6 +41,7 @@ CLIMB_SOURCE_FILES = (
     "tasks/climb/commands_cfg.py",
     "tasks/climb/terrain_cfg.py",
     "tasks/climb/agents/rsl_rl_moe_cts_cfg.py",
+    "tasks/climb/mdp/observations.py",
     "tasks/climb/mdp/rewards.py",
     "tasks/climb/mdp/curriculums.py",
 )

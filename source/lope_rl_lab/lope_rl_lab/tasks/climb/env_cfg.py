@@ -115,6 +115,12 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_STAIRS_UP_PITCH_SCALE,
     CLIMB_STAIRS_UP_TROT_GAIT_SCALE,
     CLIMB_SUMMIT_HEIGHT_BONUS_SLOPE,
+    CLIMB_SUMMIT_PAUSE_DECAY_S,
+    CLIMB_SUMMIT_PAUSE_GRACE_S,
+    CLIMB_SUMMIT_PAUSE_MAX_DZ_M,
+    CLIMB_SUMMIT_PAUSE_MAX_VX_MPS,
+    CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS,
+    CLIMB_SUMMIT_PAUSE_MIN_SCALE,
     CLIMB_SUMMIT_SUCCESS_WEIGHT,
     CLIMB_TALL_WALL_REBOUND_DEADBAND_MPS,
     CLIMB_TALL_WALL_REBOUND_SCALE,
@@ -134,6 +140,7 @@ from lope_rl_lab.tasks.climb.config import (
     CLIMB_WALL_STALL_WEIGHT,
 )
 from lope_rl_lab.tasks.climb.mdp.curriculums import LopeClimbCurriculum
+from lope_rl_lab.tasks.climb.mdp.observations import climb_critic_frame
 from lope_rl_lab.tasks.climb.mdp.rewards import (
     body_roll_l2,
     climb_aware_feet_stumble,
@@ -236,6 +243,12 @@ class ClimbRewardsCfg:
             "tall_wall_threshold_m": CLIMB_TALL_WALL_THRESHOLD_M,
             "tall_recoil_decay_m": CLIMB_TALL_WALL_RECOIL_DECAY_M,
             "tall_recoil_min_scale": CLIMB_TALL_WALL_RECOIL_MIN_SCALE,
+            "pause_max_dz_m": CLIMB_SUMMIT_PAUSE_MAX_DZ_M,
+            "pause_max_vx_mps": CLIMB_SUMMIT_PAUSE_MAX_VX_MPS,
+            "pause_max_vz_mps": CLIMB_SUMMIT_PAUSE_MAX_VZ_MPS,
+            "pause_grace_s": CLIMB_SUMMIT_PAUSE_GRACE_S,
+            "pause_decay_s": CLIMB_SUMMIT_PAUSE_DECAY_S,
+            "pause_min_scale": CLIMB_SUMMIT_PAUSE_MIN_SCALE,
         },
     )
     on_summit_clean = RewardTermCfg(
@@ -600,7 +613,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
     lope_action_dim: int = ACTION_DIM
     lope_robot: str = "lope_rs02_12dof"
     compute_final_obs: bool = True
-    lope_terrain_schema: str = "lope_climb_v5p15_pure_blind_specialist_10_100cm"
+    lope_terrain_schema: str = "lope_climb_v5p16_pure_blind_zeropause_10_100cm"
     lope_physics_schema: str = "newton_mjwarp_triangle_clean_self_col_rs02_14s_v4"
 
     def __post_init__(self):
@@ -638,6 +651,7 @@ class LopeClimbHighPlatformEnvCfg(ManagerBasedRLEnvCfg):
         self.actions = actions_cfg()
         self.observations.policy.frame.func = NoisyPolicyFrame
         self.observations.single_obs.frame.func = NoisyPolicyFrame
+        self.observations.critic.frame.func = climb_critic_frame
         self.observations.policy.enable_corruption = True
         self.observations.single_obs.enable_corruption = True
         self.scene.contact_forces.update_period = self.sim.dt
