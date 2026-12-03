@@ -97,6 +97,7 @@ if args_cli.video:
 
 import lope_rl_lab.tasks.locomotion  # noqa: F401
 import lope_rl_lab.tasks.climb  # noqa: F401
+import lope_rl_lab.tasks.vision  # noqa: F401
 
 try:
     import go2_rl_lab.tasks  # noqa: F401
