@@ -27,9 +27,9 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_FOOT_IMPACT_THRESHOLD_STAIRS_N,
     VISION_GAP_NEAR_CHASM_DROP_M,
     VISION_HIGH_PLATFORM_HEIGHT_RANGE_M,
+    VISION_JOINT_EXCESS_DEADBAND_FLAT_RAD,
+    VISION_JOINT_EXCESS_DEADBAND_STAIRS_RAD,
     VISION_JOINT_VEL_DEADBAND_CLIMB_RAD_S,
-    VISION_JOINT_VEL_DEADBAND_FLAT_RAD_S,
-    VISION_JOINT_VEL_DEADBAND_STAIRS_RAD_S,
     VISION_STAIRS_BASE_HEIGHT_TARGET_M,
     VISION_STAIRS_FEET_AIR_TIME_MAX_S,
     VISION_STAIRS_FEET_AIR_TIME_MIN_S,
@@ -355,13 +355,10 @@ def vision_climb_height_progress(env, command_name: str = "base_velocity") -> to
     safe_h = target_h.clamp(min=0.10)
     dz_clamped = torch.minimum(dz, safe_h)
 
-    # Pre-deck shaping: strictly requires proximity to wall AND physical support (kills 4-foot airborne pit pogoing),
-    # and caps elevation credit at 60% H until the belly genuinely crosses over the raised deck!
-    over_raised_ground = (belly_median_z - origin_z) > float(VISION_CLIMB_MIN_DECK_Z_M)
-    supported = feet_in_contact.any(dim=1) | over_raised_ground
-    dz_pre = torch.where(over_raised_ground, dz_clamped, torch.minimum(dz_clamped, 0.60 * safe_h))
-    pre_summit = (dz_pre / 0.50) * (dz_pre / safe_h)
-    active_climb = is_active_climb_zone(env) & (upright > 0.0) & supported
+    # Pre-deck shaping: strictly requires proximity to wall (is_active_climb_zone) so mid-pit pogoing gets 0,
+    # while leaving the dynamic 50-85 cm wall-launch heave uncapped (no 60% H ceiling or liftoff dropout!).
+    pre_summit = (dz_clamped / 0.50) * (dz_clamped / safe_h)
+    active_climb = is_active_climb_zone(env) & (upright > 0.0)
     pre_summit = torch.where(active_climb, pre_summit, torch.zeros_like(pre_summit))
 
     # Grounded summit sustain (requires body genuinely on the raised deck + active commanded movement)
@@ -652,22 +649,30 @@ def vision_airborne_hop_penalty(
     )
 
 
+def vision_joint_excess_l2(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Prevent low-rider crouching on flat/decks (0.42 rad deadband, 0.75 rad on stairs, 0 in climb/chasm/drop)."""
+    robot = env.scene[asset_cfg.name]
+    j_dev = (tensor(robot.data.joint_pos) - tensor(robot.data.default_joint_pos))[:, asset_cfg.joint_ids]
+    db = torch.full((env.num_envs,), float(VISION_JOINT_EXCESS_DEADBAND_FLAT_RAD), dtype=j_dev.dtype, device=j_dev.device)
+    db = torch.where(
+        env_is_stairs(env) | env_is_discrete(env) | env_is_slope(env) | env_is_stones_terrain(env),
+        torch.full_like(db, float(VISION_JOINT_EXCESS_DEADBAND_STAIRS_RAD)),
+        db,
+    )
+    excess = torch.clamp(torch.abs(j_dev) - db.unsqueeze(-1), min=0.0)
+    pen = torch.sum(torch.square(excess), dim=1)
+    return torch.where(_unobstructed_parkour_mask(env), torch.zeros_like(pen), pen)
+
+
 def vision_joint_vel_excess_l2(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-    """Curb frantic high-speed leg flailing/buzzing (8 rad/s flat, 9 rad/s stairs, 12 rad/s climb/gap)."""
+    """Climb-zone-only anti-air-whip guard (>12 rad/s inside active climb zone; 0.0 on flat/stairs/gaps)."""
+    active = is_active_climb_zone(env)
+    if not bool(active.any()):
+        return torch.zeros(env.num_envs, dtype=torch.float32, device=env.device)
     robot = env.scene[asset_cfg.name]
     dq = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
-    db = torch.full((env.num_envs,), float(VISION_JOINT_VEL_DEADBAND_FLAT_RAD_S), dtype=dq.dtype, device=dq.device)
-    db = torch.where(
-        env_is_stairs(env) | env_is_stones_terrain(env),
-        torch.full_like(db, float(VISION_JOINT_VEL_DEADBAND_STAIRS_RAD_S)),
-        db,
-    )
-    db = torch.where(
-        _unobstructed_parkour_mask(env),
-        torch.full_like(db, float(VISION_JOINT_VEL_DEADBAND_CLIMB_RAD_S)),
-        db,
-    )
-    return compute_vision_joint_vel_excess_l2(dq, deadband_rad_s=db)
+    pen = compute_vision_joint_vel_excess_l2(dq, deadband_rad_s=VISION_JOINT_VEL_DEADBAND_CLIMB_RAD_S)
+    return torch.where(active, pen, torch.zeros_like(pen))
 
 
 def vision_climb_front_leg_sync_l2(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
@@ -762,11 +767,14 @@ def vision_parkour_stall_penalty(env, command_name: str = "base_velocity") -> to
     v_along = vel_w[:, 0] * torch.cos(desired_yaw) + vel_w[:, 1] * torch.sin(desired_yaw)
     vz = torch.clamp(vel_w[:, 2], min=0.0)
     # Upward velocity counts as forward progress ONLY during active wall climb or chasm leap (never flat/pit bobbing)
-    allow_vz = is_active_climb_zone(env) | is_near_chasm(env)
-    flow = v_along + torch.where(allow_vz, 0.7 * vz, torch.zeros_like(vz))
+    in_climb = is_active_climb_zone(env)
+    allow_vz = in_climb | is_near_chasm(env)
+    flow = v_along + torch.where(allow_vz, 0.8 * vz, torch.zeros_like(vz))
     req = torch.clamp(cmd_vx * 0.45, min=0.22, max=0.45)
-    deficit = torch.clamp(req - flow, min=0.0)
-    return torch.where(locked & (cmd_vx > 0.20), deficit, torch.zeros_like(deficit))
+    # Normalized [0, 1] deficit with 1.8x boost in active climb zone kills wall-base freezing on 50-85 cm walls
+    deficit = torch.clamp((req - flow) / req.clamp(min=1.0e-3), min=0.0, max=1.0)
+    scale = torch.where(in_climb, torch.full_like(deficit, 1.8), torch.ones_like(deficit))
+    return torch.where(locked & (cmd_vx > 0.20), deficit * scale, torch.zeros_like(deficit))
 
 
 def vision_parkour_rebound_penalty(env, command_name: str = "base_velocity") -> torch.Tensor:
@@ -835,6 +843,7 @@ __all__ = [
     "vision_feet_stumble",
     "vision_foot_impact_l2",
     "vision_hip_pos_l2",
+    "vision_joint_excess_l2",
     "vision_joint_vel_excess_l2",
     "vision_lateral_dodge_penalty",
     "vision_lin_vel_z_l2",

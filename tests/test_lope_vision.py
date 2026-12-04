@@ -154,15 +154,16 @@ class LopeVisionConfigTests(unittest.TestCase):
         prop_keys = [k for k in VISION_TERRAIN if k.endswith("_proportion")]
         self.assertEqual(len(prop_keys), 9)
         self.assertAlmostEqual(sum(VISION_TERRAIN[k] for k in prop_keys), 1.0, places=9)
-        # Hard parkour tiles (high_platform 0.15 + box_up_down 0.10 + gap 0.15 + stepping_stones 0.20) = 60%
+        # Hard parkour tiles (high_platform 0.20 + box_up_down 0.15 + gap 0.15 + stepping_stones 0.05) = 55%
         hard_share = (
             VISION_TERRAIN["high_platform_proportion"]
             + VISION_TERRAIN["box_up_down_proportion"]
             + VISION_TERRAIN["gap_proportion"]
             + VISION_TERRAIN["stepping_stones_proportion"]
         )
-        self.assertAlmostEqual(hard_share, 0.60, places=9)
+        self.assertAlmostEqual(hard_share, 0.55, places=9)
         self.assertAlmostEqual(VISION_TERRAIN["flat_proportion"], 0.10, places=9)
+        self.assertAlmostEqual(VISION_TERRAIN["stairs_up_proportion"], 0.15, places=9)
         self.assertEqual(VISION_TERRAIN["max_init_terrain_level"], 2)
 
     def test_scheme_a_zero_clash_camera_mount_and_empirical_fixes(self):
@@ -178,8 +179,8 @@ class LopeVisionConfigTests(unittest.TestCase):
         self.assertEqual(VISION_STONE_GAP_RANGE_M, (0.08, 0.28))
         self.assertEqual(VISION_DISCRETE_BOX_HEIGHT_RANGE_M, (0.04, 0.24))
         self.assertEqual(VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT, 260.0)
-        self.assertEqual(VISION_FEET_AIR_TIME_MIN_S, 0.20)
-        self.assertEqual(VISION_STAIRS_FEET_AIR_TIME_MIN_S, 0.14)
+        self.assertEqual(VISION_FEET_AIR_TIME_MIN_S, 0.18)
+        self.assertEqual(VISION_STAIRS_FEET_AIR_TIME_MIN_S, 0.12)
         self.assertEqual(VISION_TERRAIN_MAX_COMMANDS["gap"]["lin_vel_x"], (0.65, 1.6))
         self.assertEqual(VISION_TERRAIN_MAX_COMMANDS["stepping_stones"]["lin_vel_x"], (0.30, 1.00))
         self.assertEqual(VISION_TERRAIN_MAX_COMMANDS["discrete_boxes"]["lin_vel_x"], (0.25, 1.2))

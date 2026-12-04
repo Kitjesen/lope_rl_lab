@@ -49,6 +49,7 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_FOOT_IMPACT_WEIGHT,
     VISION_HIP_POS_L2_WEIGHT,
     VISION_JOINT_ACC_WEIGHT,
+    VISION_JOINT_EXCESS_L2_WEIGHT,
     VISION_JOINT_POS_L1_WEIGHT,
     VISION_JOINT_POS_LIMITS_WEIGHT,
     VISION_JOINT_POWER_WEIGHT,
@@ -88,6 +89,7 @@ from lope_rl_lab.tasks.vision.mdp.rewards import (
     vision_feet_stumble,
     vision_foot_impact_l2,
     vision_hip_pos_l2,
+    vision_joint_excess_l2,
     vision_joint_vel_excess_l2,
     vision_lateral_dodge_penalty,
     vision_lin_vel_z_l2,
@@ -250,6 +252,11 @@ class VisionRewardsCfg:
         func=vision_pair_mean_posture_l2,
         weight=VISION_PAIR_MEAN_POSTURE_WEIGHT,
         params={"asset_cfg": THIGH_CALF_PAIRS},
+    )
+    joint_excess_l2 = RewardTermCfg(
+        func=vision_joint_excess_l2,
+        weight=VISION_JOINT_EXCESS_L2_WEIGHT,
+        params={"asset_cfg": THIGH_CALF},
     )
     foot_impact_l2 = RewardTermCfg(
         func=vision_foot_impact_l2,

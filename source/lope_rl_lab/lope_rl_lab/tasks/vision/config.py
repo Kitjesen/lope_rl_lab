@@ -117,24 +117,24 @@ VISION_TERRAIN = {
     "num_rows": VISION_NUM_ROWS,
     "num_cols": VISION_NUM_COLS,
     "max_init_terrain_level": 2,
-    # 20 columns exact allocation (sum = 1.00; strong flat trot anchor + balanced parkour):
-    #   flat:            2 cols (0.10)  [crisp diagonal trot anchor]
+    # 20 columns exact allocation (sum = 1.00; focus compute on practical parkour + climb + stairs):
+    #   flat:            2 cols (0.10)  [crisp proud 32 cm diagonal trot anchor]
     #   rough_slope:     1 col  (0.05)  [up to 30 deg rough slopes]
-    #   stairs_up:       2 cols (0.10)  [5 -> 24 cm stairs up]
+    #   stairs_up:       3 cols (0.15)  [5 -> 24 cm stairs up]
     #   stairs_down:     1 col  (0.05)  [5 -> 24 cm stairs down]
-    #   high_platform:   3 cols (0.15)  [single-wall 10 -> 85 cm]
-    #   box_up_down:     2 cols (0.10)  [climb +H -> top trot -> drop -H, 10 -> 75 cm]
+    #   high_platform:   4 cols (0.20)  [single-wall 10 -> 85 cm]
+    #   box_up_down:     3 cols (0.15)  [climb +H -> top trot -> drop -H, 10 -> 75 cm]
     #   gap:             3 cols (0.15)  [2 sequential concentric chasms 15 -> 85 cm]
-    #   stepping_stones: 4 cols (0.20)  [watertight pillars 60->30 cm, gap 8->28 cm]
+    #   stepping_stones: 1 col  (0.05)  [watertight pillars 60->30 cm, gap 8->28 cm]
     #   discrete_boxes:  2 cols (0.10)  [random +/-4 -> +/-24 cm blocks]
     "flat_proportion": 0.10,
     "rough_slope_proportion": 0.05,
-    "stairs_up_proportion": 0.10,
+    "stairs_up_proportion": 0.15,
     "stairs_down_proportion": 0.05,
-    "high_platform_proportion": 0.15,
-    "box_up_down_proportion": 0.10,
+    "high_platform_proportion": 0.20,
+    "box_up_down_proportion": 0.15,
     "gap_proportion": 0.15,
-    "stepping_stones_proportion": 0.20,
+    "stepping_stones_proportion": 0.05,
     "discrete_boxes_proportion": 0.10,
 }
 
@@ -181,25 +181,25 @@ VISION_CLIMB_CONTACT_THRESHOLD_N = 5.0
 VISION_GAP_NEAR_CHASM_DROP_M = 0.25
 VISION_BOX_DROP_ZONE_M = 0.16
 
-# Core target posture & reward weights (v3: natural ~2.2 Hz Spot trot + calm anti-flail + full 4-leg grounded climb)
-VISION_BASE_HEIGHT_TARGET_M = 0.310
+# Core target posture & reward weights (v4: proud 32 cm ~2.2 Hz trot + uncapped 50-85 cm 4-leg climb)
+VISION_BASE_HEIGHT_TARGET_M = 0.320
 VISION_STAIRS_BASE_HEIGHT_TARGET_M = 0.295
 VISION_TRACK_LIN_WEIGHT = 2.2
 VISION_TRACK_YAW_WEIGHT = 1.0
-VISION_CLIMB_HEIGHT_PROGRESS_WEIGHT = 1.5
+VISION_CLIMB_HEIGHT_PROGRESS_WEIGHT = 1.8
 VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT = 260.0
-VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.5
+VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.6
 VISION_FEET_EDGE_PENALTY_WEIGHT = -1.2
 VISION_FEET_STUMBLE_WEIGHT = -0.45
 VISION_FEET_SLIDE_WEIGHT = -0.25
-# Natural long-stride swing target (0.20-0.30 s flat -> ~2.1-2.4 Hz) dominates over gentle trot phase guidance
-VISION_FEET_AIR_TIME_WEIGHT = 3.5
-VISION_FEET_AIR_TIME_MIN_S = 0.20
-VISION_STAIRS_FEET_AIR_TIME_MIN_S = 0.14
-VISION_FEET_AIR_TIME_MAX_S = 0.30
-VISION_STAIRS_FEET_AIR_TIME_MAX_S = 0.24
+# Natural long-stride swing target (0.18-0.28 s flat -> ~2.1-2.4 Hz) without inducing low-rider crouching
+VISION_FEET_AIR_TIME_WEIGHT = 2.6
+VISION_FEET_AIR_TIME_MIN_S = 0.18
+VISION_STAIRS_FEET_AIR_TIME_MIN_S = 0.12
+VISION_FEET_AIR_TIME_MAX_S = 0.28
+VISION_STAIRS_FEET_AIR_TIME_MAX_S = 0.22
 # Gentle cadence-gated diagonal trot sync (0 reward for frantic <0.13 s pitter-patter vibration)
-VISION_TROT_GAIT_SYNC_WEIGHT = 0.50
+VISION_TROT_GAIT_SYNC_WEIGHT = 0.60
 VISION_TROT_GAIT_SYNC_STD_FLAT = 0.045
 VISION_TROT_GAIT_SYNC_STD_STAIRS = 0.060
 VISION_TROT_GAIT_SYNC_STD_BOXES = 0.070
@@ -209,36 +209,37 @@ VISION_TROT_MIN_SWING_S = 0.13
 VISION_TROT_FULL_SWING_S = 0.20
 # Soft anti-pronk guard (flight0-only on flat/approach/boxes so natural stride transitions stay unobstructed)
 VISION_AIRBORNE_HOP_WEIGHT = -1.0
-VISION_PAIR_MEAN_POSTURE_WEIGHT = -1.0
+VISION_PAIR_MEAN_POSTURE_WEIGHT = -1.2
+VISION_JOINT_EXCESS_L2_WEIGHT = -1.5
+VISION_JOINT_EXCESS_DEADBAND_FLAT_RAD = 0.42
+VISION_JOINT_EXCESS_DEADBAND_STAIRS_RAD = 0.75
 VISION_FOOT_IMPACT_WEIGHT = -0.50
 VISION_FOOT_IMPACT_THRESHOLD_FLAT_N = 95.0
 VISION_FOOT_IMPACT_THRESHOLD_STAIRS_N = 135.0
 VISION_FOOT_IMPACT_SCALE_N = 50.0
-# Anti-flail guards: stop rapid leg buzzing on flat/stairs (8-9 rad/s) & frantic paw-whipping on climb walls (12 rad/s)
-VISION_JOINT_VEL_EXCESS_WEIGHT = -0.04
-VISION_JOINT_VEL_DEADBAND_FLAT_RAD_S = 8.0
-VISION_JOINT_VEL_DEADBAND_STAIRS_RAD_S = 9.0
+# Climb-zone-only anti-air-whip guard (12 rad/s, 0.0 on flat/stairs where joint_acc & action_rate handle frequency)
+VISION_JOINT_VEL_EXCESS_WEIGHT = -0.025
 VISION_JOINT_VEL_DEADBAND_CLIMB_RAD_S = 12.0
-VISION_CLIMB_FRONT_SYNC_WEIGHT = -0.60
+VISION_CLIMB_FRONT_SYNC_WEIGHT = -0.55
 VISION_CLIMB_FRONT_SYNC_DEADBAND_RAD = 0.40
 VISION_CLIMB_REAR_SYNC_SCALE = 0.50
-VISION_BASE_HEIGHT_WEIGHT = -7.5
-VISION_ORIENTATION_WEIGHT = -3.2
+VISION_BASE_HEIGHT_WEIGHT = -11.0
+VISION_ORIENTATION_WEIGHT = -3.5
 VISION_BODY_ROLL_WEIGHT = -1.6
 VISION_LIN_VEL_Z_WEIGHT = -1.0
 VISION_ANG_VEL_XY_WEIGHT = -0.04
-VISION_JOINT_TORQUE_WEIGHT = -5.0e-5
-VISION_JOINT_ACC_WEIGHT = -3.5e-7
-VISION_JOINT_POWER_WEIGHT = -1.4e-5
+VISION_JOINT_TORQUE_WEIGHT = -4.5e-5
+VISION_JOINT_ACC_WEIGHT = -3.0e-7
+VISION_JOINT_POWER_WEIGHT = -1.3e-5
 VISION_JOINT_POS_LIMITS_WEIGHT = -2.0
-VISION_ACTION_RATE_WEIGHT = -0.025
-VISION_ACTION_SMOOTHNESS_WEIGHT = -0.025
-VISION_HIP_POS_L2_WEIGHT = -1.6
+VISION_ACTION_RATE_WEIGHT = -0.015
+VISION_ACTION_SMOOTHNESS_WEIGHT = -0.015
+VISION_HIP_POS_L2_WEIGHT = -1.8
 VISION_JOINT_POS_L1_WEIGHT = -0.015
 VISION_LEG_UNDESIRED_CONTACT_WEIGHT = -0.50
-VISION_BASE_UNDESIRED_CONTACT_WEIGHT = -1.2
-VISION_PARKOUR_STALL_WEIGHT = -1.5
-VISION_PARKOUR_REBOUND_WEIGHT = -1.5
+VISION_BASE_UNDESIRED_CONTACT_WEIGHT = -1.0
+VISION_PARKOUR_STALL_WEIGHT = -1.6
+VISION_PARKOUR_REBOUND_WEIGHT = -1.6
 VISION_LATERAL_DODGE_WEIGHT = -1.0
 
 # Curriculum promotion/demotion thresholds
@@ -246,4 +247,4 @@ VISION_CLIMB_PROMOTE_RATIO = 0.85
 VISION_CLIMB_DEMOTE_RATIO = 0.60
 VISION_TRAVERSE_PROMOTE_DIST_M = 4.2
 VISION_STALL_DEMOTE_RATIO = 0.45
-VISION_ANCHOR_TERRAINS = ("high_platform", "gap", "stepping_stones", "stairs_up")
+VISION_ANCHOR_TERRAINS = ("high_platform", "box_up_down", "gap", "stairs_up")
