@@ -839,19 +839,21 @@ class LopeVisionV2GroundedClimbAndTrotTests(unittest.TestCase):
     """Regression tests for v2 fixes: block mid-air pit pogo-jump hacks & enforce Spot diagonal trot."""
 
     def test_mid_air_pit_pogo_jump_gets_zero_z_gain_and_zero_summit_success(self):
-        # 4 cases:
+        # 5 cases:
         #   0: Mid-air pogo jump to root_z=1.15 m over z=0 pit (0 feet contact)
         #   1: Front paws hooked on 65 cm wall, rear feet in pit, belly over pit (root_z=0.65)
-        #   2: Genuine grounded summit on 65 cm deck (2 diagonal stance feet on deck, belly over 0.65, root_z=0.95)
-        #   3: Genuine grounded summit on lowest 10 cm L0 deck (4 feet on 0.10 deck, root_z=0.40)
-        root_z = torch.tensor([1.15, 0.65, 0.95, 0.40])
-        origin_z = torch.zeros(4)
-        belly_z = torch.tensor([0.00, 0.00, 0.65, 0.10])
-        target_h = torch.tensor([0.65, 0.65, 0.65, 0.10])
-        upright = torch.tensor([0.98, 0.85, 0.96, 0.99])
+        #   2: Edge-straddling hack: belly past edge (0.38 m) & BOTH front paws on 38 cm deck, rear feet still in pit!
+        #   3: Genuine grounded summit on 65 cm deck (diagonal FR+RL stance on deck, swing FL+RR above deck)
+        #   4: Genuine grounded summit on lowest 10 cm L0 deck (4 feet on 0.10 deck, root_z=0.40)
+        root_z = torch.tensor([1.15, 0.65, 0.56, 0.95, 0.40])
+        origin_z = torch.zeros(5)
+        belly_z = torch.tensor([0.00, 0.00, 0.38, 0.65, 0.10])
+        target_h = torch.tensor([0.65, 0.65, 0.38, 0.65, 0.10])
+        upright = torch.tensor([0.98, 0.85, 0.88, 0.96, 0.99])
         feet_contact = torch.tensor(
             [
                 [False, False, False, False],
+                [True, True, True, True],
                 [True, True, True, True],
                 [True, False, False, True],
                 [True, True, True, True],
@@ -861,6 +863,7 @@ class LopeVisionV2GroundedClimbAndTrotTests(unittest.TestCase):
             [
                 [0.85, 0.85, 0.85, 0.85],
                 [0.682, 0.682, 0.032, 0.032],
+                [0.412, 0.412, 0.032, 0.032],
                 [0.682, 0.78, 0.78, 0.682],
                 [0.132, 0.132, 0.132, 0.132],
             ]
@@ -869,16 +872,17 @@ class LopeVisionV2GroundedClimbAndTrotTests(unittest.TestCase):
         z_gain = compute_grounded_z_gain(root_z, origin_z, belly_z, feet_contact, foot_z_w)
         self.assertAlmostEqual(float(z_gain[0]), 0.0, places=6)
         self.assertAlmostEqual(float(z_gain[1]), 0.0, places=6)
-        self.assertAlmostEqual(float(z_gain[2]), 0.65, places=5)
-        self.assertAlmostEqual(float(z_gain[3]), 0.10, places=5)
+        self.assertAlmostEqual(float(z_gain[2]), 0.0, places=6)
+        self.assertAlmostEqual(float(z_gain[3]), 0.65, places=5)
+        self.assertAlmostEqual(float(z_gain[4]), 0.10, places=5)
 
         on_climb, belly_on, standing_on, summit_now = compute_grounded_summit_flags(
             root_z, origin_z, belly_z, target_h, feet_contact, foot_z_w, upright
         )
         self.assertTrue(bool(on_climb.all()))
-        self.assertEqual(summit_now.tolist(), [False, False, True, True])
-        self.assertEqual(standing_on.tolist(), [False, False, True, True])
-        self.assertEqual(belly_on.tolist(), [False, False, True, True])
+        self.assertEqual(summit_now.tolist(), [False, False, False, True, True])
+        self.assertEqual(standing_on.tolist(), [False, False, False, True, True])
+        self.assertEqual(belly_on.tolist(), [False, False, True, True, True])
 
     def test_multiplicative_trot_sync_crushes_pronking_and_is_mirror_invariant(self):
         # Row 0: clean diagonal trot (FR/RL airborne 0.15s, FL/RR stance 0.15s)

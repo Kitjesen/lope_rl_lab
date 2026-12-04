@@ -26,16 +26,22 @@ def compute_grounded_z_gain(
     clearance_m: float = VISION_CLIMB_SUMMIT_CLEARANCE_M,
     min_feet_contact: int = VISION_CLIMB_MIN_FEET_CONTACT,
 ) -> torch.Tensor:
-    """Return grounded platform elevation gain (m) ONLY when torso & >=2 contacting feet are truly on the raised deck.
+    """Return grounded platform elevation gain (m) ONLY when torso, >=1 front & >=1 rear contacting feet, and all 4 feet clear onto deck.
 
-    Mid-air pit pogo-jumps have ``belly_median_z == origin_z`` and ``feet_in_contact == False`` and strictly return ``0.0``.
+    Blocks both mid-air pit pogo-jumps AND front-paw-only edge straddling (rear legs still in pit).
     """
     deck_gain = torch.clamp(belly_median_z - origin_z, min=0.0)
-    feet_on_deck = (
-        feet_in_contact & ((foot_z_w - float(foot_radius_m)) >= (belly_median_z.unsqueeze(1) - 0.10))
-    ).sum(dim=1)
+    foot_elev = (foot_z_w - float(foot_radius_m)) - origin_z.unsqueeze(1)
+    contact_thresh = torch.clamp(deck_gain - 0.10, min=0.04)
+    all_feet_thresh = torch.clamp(deck_gain - 0.14, min=0.03)
+    on_deck_contact = feet_in_contact & (foot_elev >= contact_thresh.unsqueeze(1))
+    front_on_deck = on_deck_contact[:, :2].any(dim=1)
+    rear_on_deck = on_deck_contact[:, 2:].any(dim=1)
+    all_feet_up = (foot_elev >= all_feet_thresh.unsqueeze(1)).all(dim=1)
     grounded = (
-        (feet_on_deck >= int(min_feet_contact))
+        front_on_deck
+        & rear_on_deck
+        & all_feet_up
         & (deck_gain >= float(min_deck_z_m))
         & (root_z >= belly_median_z + float(clearance_m))
     )
@@ -58,17 +64,22 @@ def compute_grounded_summit_flags(
     min_feet_contact: int = VISION_CLIMB_MIN_FEET_CONTACT,
     min_upright: float = 0.80,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Return ``(on_climb, belly_on_deck, standing_on_deck, summit_now)`` requiring physical grounded landing on deck."""
+    """Return ``(on_climb, belly_on_deck, standing_on_deck, summit_now)`` requiring full 4-leg grounded deck climb."""
     on_climb = target_h > 0.05
     deck_thresh = torch.maximum(target_h - float(deck_margin_m), torch.full_like(target_h, float(min_deck_z_m)))
+    all_feet_thresh = torch.maximum(deck_thresh - 0.04, torch.full_like(target_h, 0.03))
     belly_on_deck = (belly_median_z - origin_z) >= deck_thresh
-    feet_on_deck_cnt = (
-        feet_in_contact & ((foot_z_w - float(foot_radius_m)) >= (origin_z + deck_thresh).unsqueeze(1))
-    ).sum(dim=1)
+    foot_elev = (foot_z_w - float(foot_radius_m)) - origin_z.unsqueeze(1)
+    on_deck_contact = feet_in_contact & (foot_elev >= deck_thresh.unsqueeze(1))
+    front_on_deck = on_deck_contact[:, :2].any(dim=1)
+    rear_on_deck = on_deck_contact[:, 2:].any(dim=1)
+    all_feet_up = (foot_elev >= all_feet_thresh.unsqueeze(1)).all(dim=1)
     standing_on_deck = (
         belly_on_deck
         & (root_z >= origin_z + target_h + float(clearance_m))
-        & (feet_on_deck_cnt >= int(min_feet_contact))
+        & front_on_deck
+        & rear_on_deck
+        & all_feet_up
     )
     summit_now = on_climb & standing_on_deck & (upright >= float(min_upright))
     return on_climb, belly_on_deck, standing_on_deck, summit_now
