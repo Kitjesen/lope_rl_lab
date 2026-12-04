@@ -37,7 +37,7 @@ VISION_HEIGHT_OFFSET_M = 0.50
 # Spatially weighted elevation reconstruction: emphasize near-foothold / camera blind zone (2.5x vs 1.0x)
 VISION_HMAP_NEAR_X_RANGE_M = (-0.30, 0.70)
 VISION_HMAP_NEAR_Y_ABS_M = 0.40
-VISION_HMAP_NEAR_WEIGHT = 2.5
+VISION_HMAP_NEAR_WEIGHT = 3.0
 
 # Dimensions
 VISION_FRAME_DIM = 45
@@ -117,23 +117,23 @@ VISION_TERRAIN = {
     "num_rows": VISION_NUM_ROWS,
     "num_cols": VISION_NUM_COLS,
     "max_init_terrain_level": 2,
-    # 20 columns exact allocation (sum = 1.00; 55% concentrated on hard parkour tiles):
-    #   flat:            1 col  (0.05)
-    #   rough_slope:     2 cols (0.10)
-    #   stairs_up:       2 cols (0.10)
-    #   stairs_down:     1 col  (0.05)
+    # 20 columns exact allocation (sum = 1.00; strong flat trot anchor + balanced parkour):
+    #   flat:            2 cols (0.10)  [crisp diagonal trot anchor]
+    #   rough_slope:     1 col  (0.05)  [up to 30 deg rough slopes]
+    #   stairs_up:       2 cols (0.10)  [5 -> 24 cm stairs up]
+    #   stairs_down:     1 col  (0.05)  [5 -> 24 cm stairs down]
     #   high_platform:   3 cols (0.15)  [single-wall 10 -> 85 cm]
-    #   box_up_down:     1 col  (0.05)  [climb +H -> top trot -> drop -H, 10 -> 75 cm]
-    #   gap:             4 cols (0.20)  [2 sequential concentric chasms 15 -> 85 cm]
+    #   box_up_down:     2 cols (0.10)  [climb +H -> top trot -> drop -H, 10 -> 75 cm]
+    #   gap:             3 cols (0.15)  [2 sequential concentric chasms 15 -> 85 cm]
     #   stepping_stones: 4 cols (0.20)  [watertight pillars 60->30 cm, gap 8->28 cm]
     #   discrete_boxes:  2 cols (0.10)  [random +/-4 -> +/-24 cm blocks]
-    "flat_proportion": 0.05,
-    "rough_slope_proportion": 0.10,
+    "flat_proportion": 0.10,
+    "rough_slope_proportion": 0.05,
     "stairs_up_proportion": 0.10,
     "stairs_down_proportion": 0.05,
     "high_platform_proportion": 0.15,
-    "box_up_down_proportion": 0.05,
-    "gap_proportion": 0.20,
+    "box_up_down_proportion": 0.10,
+    "gap_proportion": 0.15,
     "stepping_stones_proportion": 0.20,
     "discrete_boxes_proportion": 0.10,
 }
@@ -170,9 +170,18 @@ VISION_ZERO_COMMAND_CURRICULUM = {
 # Terminations
 VISION_BAD_ORIENTATION_LIMIT_RAD = 2.05  # allows dynamic high-platform rearing (~117 deg) while rejecting flips
 VISION_PIT_FALL_DEPTH_M = 0.45           # terminate on gap/stepping_stones when root_z < origin_z - 0.45 m
-VISION_BASE_ILLEGAL_CONTACT_N = 15.0     # raised from 1.0 N to reject minor lip grazes; climb & discrete_boxes exempt
+VISION_BASE_ILLEGAL_CONTACT_N = 35.0     # blocks hard crashes (>35 N) without insta-killing minor stair/gap lip grazes
 
-# Core target posture & reward weights
+# Grounded high-platform summit & drop-zone geometry thresholds (prevents mid-air pit pogo-jump reward hacking)
+VISION_CLIMB_SUMMIT_CLEARANCE_M = 0.14
+VISION_CLIMB_DECK_MARGIN_M = 0.08
+VISION_CLIMB_MIN_DECK_Z_M = 0.05
+VISION_CLIMB_MIN_FEET_CONTACT = 2
+VISION_CLIMB_CONTACT_THRESHOLD_N = 5.0
+VISION_GAP_NEAR_CHASM_DROP_M = 0.25
+VISION_BOX_DROP_ZONE_M = 0.16
+
+# Core target posture & reward weights (v2: strict Spot-style diagonal trot + grounded wall climb)
 VISION_BASE_HEIGHT_TARGET_M = 0.310
 VISION_STAIRS_BASE_HEIGHT_TARGET_M = 0.295
 VISION_TRACK_LIN_WEIGHT = 2.2
@@ -182,16 +191,28 @@ VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT = 260.0
 VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT = 1.5
 VISION_FEET_EDGE_PENALTY_WEIGHT = -1.2
 VISION_FEET_STUMBLE_WEIGHT = -0.45
-VISION_FEET_SLIDE_WEIGHT = -0.20
-VISION_FEET_AIR_TIME_WEIGHT = 1.8
-VISION_FEET_AIR_TIME_MIN_S = 0.15
+VISION_FEET_SLIDE_WEIGHT = -0.25
+VISION_FEET_AIR_TIME_WEIGHT = 2.0
+VISION_FEET_AIR_TIME_MIN_S = 0.18
 VISION_STAIRS_FEET_AIR_TIME_MIN_S = 0.12
-VISION_FEET_AIR_TIME_MAX_S = 0.30
-VISION_TROT_GAIT_SYNC_WEIGHT = 0.60
-VISION_BASE_HEIGHT_WEIGHT = -6.0
-VISION_ORIENTATION_WEIGHT = -2.5
-VISION_BODY_ROLL_WEIGHT = -1.5
-VISION_LIN_VEL_Z_WEIGHT = -0.6
+VISION_FEET_AIR_TIME_MAX_S = 0.28
+VISION_STAIRS_FEET_AIR_TIME_MAX_S = 0.22
+VISION_TROT_GAIT_SYNC_WEIGHT = 1.20
+VISION_TROT_GAIT_SYNC_STD_FLAT = 0.030
+VISION_TROT_GAIT_SYNC_STD_STAIRS = 0.045
+VISION_TROT_GAIT_SYNC_STD_BOXES = 0.055
+VISION_TROT_GAIT_SYNC_STD_STONES = 0.060
+VISION_TROT_GAIT_SYNC_MAX_ERR_S = 0.20
+VISION_AIRBORNE_HOP_WEIGHT = -1.8
+VISION_PAIR_MEAN_POSTURE_WEIGHT = -1.5
+VISION_FOOT_IMPACT_WEIGHT = -0.60
+VISION_FOOT_IMPACT_THRESHOLD_FLAT_N = 95.0
+VISION_FOOT_IMPACT_THRESHOLD_STAIRS_N = 135.0
+VISION_FOOT_IMPACT_SCALE_N = 50.0
+VISION_BASE_HEIGHT_WEIGHT = -8.0
+VISION_ORIENTATION_WEIGHT = -3.5
+VISION_BODY_ROLL_WEIGHT = -1.8
+VISION_LIN_VEL_Z_WEIGHT = -1.2
 VISION_ANG_VEL_XY_WEIGHT = -0.04
 VISION_JOINT_TORQUE_WEIGHT = -3.5e-5
 VISION_JOINT_ACC_WEIGHT = -2.0e-7
@@ -199,10 +220,10 @@ VISION_JOINT_POWER_WEIGHT = -1.2e-5
 VISION_JOINT_POS_LIMITS_WEIGHT = -2.0
 VISION_ACTION_RATE_WEIGHT = -0.012
 VISION_ACTION_SMOOTHNESS_WEIGHT = -0.010
-VISION_HIP_POS_L2_WEIGHT = -1.5
+VISION_HIP_POS_L2_WEIGHT = -1.8
 VISION_JOINT_POS_L1_WEIGHT = -0.015
 VISION_LEG_UNDESIRED_CONTACT_WEIGHT = -0.50
-VISION_BASE_UNDESIRED_CONTACT_WEIGHT = -1.0
+VISION_BASE_UNDESIRED_CONTACT_WEIGHT = -1.2
 VISION_PARKOUR_STALL_WEIGHT = -1.5
 VISION_PARKOUR_REBOUND_WEIGHT = -1.5
 VISION_LATERAL_DODGE_WEIGHT = -1.0

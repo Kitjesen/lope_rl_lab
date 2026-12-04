@@ -196,7 +196,7 @@ class LopeVisionE2ERunnerCfg(RslRlVisionParkourRunnerCfg):
         clip_param=0.2,
         entropy_coef=0.004,
         load_balance_coef=0.20,
-        height_recon_loss_coef=1.0,
+        height_recon_loss_coef=1.5,
         vel_loss_coef=0.5,
         foot_clearance_loss_coef=0.5,
         next_obs_loss_coef=0.25,

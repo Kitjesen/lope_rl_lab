@@ -73,6 +73,14 @@ from lope_rl_lab.tasks.vision.mdp.depth_utils import (
     corrupt_depth_meters,
     normalize_depth_meters,
 )
+from lope_rl_lab.tasks.vision.mdp.reward_math import (
+    compute_grounded_summit_flags,
+    compute_grounded_z_gain,
+    compute_vision_airborne_hop,
+    compute_vision_foot_impact_l2,
+    compute_vision_pair_mean_posture_l2,
+    compute_vision_trot_gait_sync,
+)
 from lope_rl_lab.utils.symmetry import reflected_ray_indices
 from rsl_rl.vision_parkour.algorithm import VisionParkourAlgorithm
 from rsl_rl.vision_parkour.exporter import OnnxVisionE2EExporter, OnnxVisionStudentExporter
@@ -144,13 +152,15 @@ class LopeVisionConfigTests(unittest.TestCase):
         prop_keys = [k for k in VISION_TERRAIN if k.endswith("_proportion")]
         self.assertEqual(len(prop_keys), 9)
         self.assertAlmostEqual(sum(VISION_TERRAIN[k] for k in prop_keys), 1.0, places=9)
-        # Hard parkour tiles (high_platform 0.15 + gap 0.20 + stepping_stones 0.20) = 55%
+        # Hard parkour tiles (high_platform 0.15 + box_up_down 0.10 + gap 0.15 + stepping_stones 0.20) = 60%
         hard_share = (
             VISION_TERRAIN["high_platform_proportion"]
+            + VISION_TERRAIN["box_up_down_proportion"]
             + VISION_TERRAIN["gap_proportion"]
             + VISION_TERRAIN["stepping_stones_proportion"]
         )
-        self.assertAlmostEqual(hard_share, 0.55, places=9)
+        self.assertAlmostEqual(hard_share, 0.60, places=9)
+        self.assertAlmostEqual(VISION_TERRAIN["flat_proportion"], 0.10, places=9)
         self.assertEqual(VISION_TERRAIN["max_init_terrain_level"], 2)
 
     def test_scheme_a_zero_clash_camera_mount_and_empirical_fixes(self):
@@ -160,13 +170,13 @@ class LopeVisionConfigTests(unittest.TestCase):
         self.assertEqual(VISION_E2E_NUM_ENVS, 4096)
         self.assertEqual(VISION_DEPTH_FREEZE_PROB, 0.05)
         self.assertEqual(VISION_DEPTH_BLACKOUT_PROB, 0.01)
-        # Empirical #8/#9 fixes
-        self.assertEqual(VISION_BASE_ILLEGAL_CONTACT_N, 15.0)
+        # v2 empirical fixes: lip-graze tolerant base contact + crisp diagonal trot cadence
+        self.assertEqual(VISION_BASE_ILLEGAL_CONTACT_N, 35.0)
         self.assertEqual(VISION_STONE_WIDTH_RANGE_M, (0.60, 0.30))
         self.assertEqual(VISION_STONE_GAP_RANGE_M, (0.08, 0.28))
         self.assertEqual(VISION_DISCRETE_BOX_HEIGHT_RANGE_M, (0.04, 0.24))
         self.assertEqual(VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT, 260.0)
-        self.assertEqual(VISION_FEET_AIR_TIME_MIN_S, 0.15)
+        self.assertEqual(VISION_FEET_AIR_TIME_MIN_S, 0.18)
         self.assertEqual(VISION_STAIRS_FEET_AIR_TIME_MIN_S, 0.12)
         self.assertEqual(VISION_TERRAIN_MAX_COMMANDS["gap"]["lin_vel_x"], (0.65, 1.6))
         self.assertEqual(VISION_TERRAIN_MAX_COMMANDS["stepping_stones"]["lin_vel_x"], (0.30, 1.00))
@@ -276,7 +286,7 @@ class LopeVisionDepthAndClearanceTests(unittest.TestCase):
         w = compute_height_scan_ray_weights(ray_xy)
         self.assertEqual(w.shape, (VISION_HEIGHT_RAYS,))
         self.assertAlmostEqual(float(w.mean().item()), 1.0, places=5)
-        self.assertAlmostEqual(float(w.max().item() / w.min().item()), 2.5, places=5)
+        self.assertAlmostEqual(float(w.max().item() / w.min().item()), 3.0, places=5)
         perm = torch.tensor(_make_grid_height_perm(), dtype=torch.long)
         self.assertTrue(torch.allclose(w, w.index_select(0, perm), atol=1e-6))
 
@@ -823,6 +833,117 @@ class LopeVisionNetworkAndAlgorithmTests(unittest.TestCase):
                         },
                     )
                     self.assertTrue(np.allclose(a_ref, a_ort, atol=1e-5))
+
+
+class LopeVisionV2GroundedClimbAndTrotTests(unittest.TestCase):
+    """Regression tests for v2 fixes: block mid-air pit pogo-jump hacks & enforce Spot diagonal trot."""
+
+    def test_mid_air_pit_pogo_jump_gets_zero_z_gain_and_zero_summit_success(self):
+        # 4 cases:
+        #   0: Mid-air pogo jump to root_z=1.15 m over z=0 pit (0 feet contact)
+        #   1: Front paws hooked on 65 cm wall, rear feet in pit, belly over pit (root_z=0.65)
+        #   2: Genuine grounded summit on 65 cm deck (2 diagonal stance feet on deck, belly over 0.65, root_z=0.95)
+        #   3: Genuine grounded summit on lowest 10 cm L0 deck (4 feet on 0.10 deck, root_z=0.40)
+        root_z = torch.tensor([1.15, 0.65, 0.95, 0.40])
+        origin_z = torch.zeros(4)
+        belly_z = torch.tensor([0.00, 0.00, 0.65, 0.10])
+        target_h = torch.tensor([0.65, 0.65, 0.65, 0.10])
+        upright = torch.tensor([0.98, 0.85, 0.96, 0.99])
+        feet_contact = torch.tensor(
+            [
+                [False, False, False, False],
+                [True, True, True, True],
+                [True, False, False, True],
+                [True, True, True, True],
+            ]
+        )
+        foot_z_w = torch.tensor(
+            [
+                [0.85, 0.85, 0.85, 0.85],
+                [0.682, 0.682, 0.032, 0.032],
+                [0.682, 0.78, 0.78, 0.682],
+                [0.132, 0.132, 0.132, 0.132],
+            ]
+        )
+
+        z_gain = compute_grounded_z_gain(root_z, origin_z, belly_z, feet_contact, foot_z_w)
+        self.assertAlmostEqual(float(z_gain[0]), 0.0, places=6)
+        self.assertAlmostEqual(float(z_gain[1]), 0.0, places=6)
+        self.assertAlmostEqual(float(z_gain[2]), 0.65, places=5)
+        self.assertAlmostEqual(float(z_gain[3]), 0.10, places=5)
+
+        on_climb, belly_on, standing_on, summit_now = compute_grounded_summit_flags(
+            root_z, origin_z, belly_z, target_h, feet_contact, foot_z_w, upright
+        )
+        self.assertTrue(bool(on_climb.all()))
+        self.assertEqual(summit_now.tolist(), [False, False, True, True])
+        self.assertEqual(standing_on.tolist(), [False, False, True, True])
+        self.assertEqual(belly_on.tolist(), [False, False, True, True])
+
+    def test_multiplicative_trot_sync_crushes_pronking_and_is_mirror_invariant(self):
+        # Row 0: clean diagonal trot (FR/RL airborne 0.15s, FL/RR stance 0.15s)
+        # Row 1: 4-foot kangaroo pronk (all 4 feet airborne 0.15s together)
+        # Row 2: 4-foot rabbit-bound (FR/FL airborne 0.15s, RR/RL stance 0.15s)
+        air = torch.tensor(
+            [
+                [0.15, 0.00, 0.00, 0.15],
+                [0.15, 0.15, 0.15, 0.15],
+                [0.15, 0.15, 0.00, 0.00],
+            ]
+        )
+        con = torch.tensor(
+            [
+                [0.00, 0.15, 0.15, 0.00],
+                [0.00, 0.00, 0.00, 0.00],
+                [0.00, 0.00, 0.15, 0.15],
+            ]
+        )
+        speed = torch.tensor([0.85, 0.85, 0.85])
+        upright = torch.ones(3)
+        scale = torch.ones(3)
+        rew = compute_vision_trot_gait_sync(air, con, speed, upright, scale, std=0.030)
+        self.assertGreater(float(rew[0]), 0.99)
+        self.assertLess(float(rew[1]), 0.01)
+        self.assertLess(float(rew[2]), 0.05)
+
+        # Mirror invariance under FOOT_PERM = [1, 0, 3, 2]
+        perm = torch.tensor([1, 0, 3, 2], dtype=torch.long)
+        rew_m = compute_vision_trot_gait_sync(air[:, perm], con[:, perm], speed, upright, scale, std=0.030)
+        self.assertTrue(torch.allclose(rew, rew_m, atol=1e-6))
+
+    def test_airborne_hop_pair_mean_and_foot_impact_crush_bounding_and_preserve_trot(self):
+        # Diagonal trot (FR & RL in contact at 70 N; FL & RR in air) vs 4-foot airborne pronk vs heavy 180 N stomp
+        forces = torch.tensor(
+            [
+                [70.0, 0.0, 0.0, 70.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 80.0, 80.0],
+                [180.0, 180.0, 180.0, 180.0],
+            ]
+        )
+        scale = torch.ones(4)
+        speed = torch.tensor([0.85, 0.0, 0.85, 0.85])  # Note row 1 tests in-place pogo jump at cmd_speed=0!
+        hop = compute_vision_airborne_hop(forces, scale, speed)
+        self.assertAlmostEqual(float(hop[0]), 0.0, places=6)   # clean diagonal trot = 0 penalty
+        self.assertAlmostEqual(float(hop[1]), 1.8, places=5)   # 4-foot flight penalized even at v=0!
+        self.assertAlmostEqual(float(hop[2]), 0.5, places=5)   # both front feet airborne penalized
+        self.assertAlmostEqual(float(hop[3]), 0.0, places=6)
+
+        imp = compute_vision_foot_impact_l2(forces, threshold_n=95.0, scale_n=50.0)
+        self.assertAlmostEqual(float(imp[0]), 0.0, places=6)
+        self.assertGreater(float(imp[3]), 10.0)
+
+        # Pair-mean posture: row 0 = symmetric anti-phase trot (dq_right == dq_left in Lope's mirrored URDF axes) -> 0.0
+        # row 1 = symmetric front-rear rabbit bounding (dq_right == -dq_left -> physical legs moving together) -> large!
+        tc_dev = torch.tensor(
+            [
+                [0.30, 0.30, -0.30, -0.30, 0.40, 0.40, -0.40, -0.40],
+                [0.35, -0.35, -0.35, 0.35, 0.45, -0.45, -0.45, 0.45],
+            ]
+        )
+        pm = compute_vision_pair_mean_posture_l2(tc_dev)
+        self.assertAlmostEqual(float(pm[0]), 0.0, places=6)
+        self.assertGreater(float(pm[1]), 1.0)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ from lope_rl_lab.tasks.vision.commands_cfg import VisionCommandsCfg
 from lope_rl_lab.tasks.vision.config import (
     VISION_ACTION_RATE_WEIGHT,
     VISION_ACTION_SMOOTHNESS_WEIGHT,
+    VISION_AIRBORNE_HOP_WEIGHT,
     VISION_ANG_VEL_XY_WEIGHT,
     VISION_BAD_ORIENTATION_LIMIT_RAD,
     VISION_BASE_HEIGHT_WEIGHT,
@@ -44,6 +45,7 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_FEET_EDGE_PENALTY_WEIGHT,
     VISION_FEET_SLIDE_WEIGHT,
     VISION_FEET_STUMBLE_WEIGHT,
+    VISION_FOOT_IMPACT_WEIGHT,
     VISION_HIP_POS_L2_WEIGHT,
     VISION_JOINT_ACC_WEIGHT,
     VISION_JOINT_POS_L1_WEIGHT,
@@ -54,6 +56,7 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_LEG_UNDESIRED_CONTACT_WEIGHT,
     VISION_LIN_VEL_Z_WEIGHT,
     VISION_ORIENTATION_WEIGHT,
+    VISION_PAIR_MEAN_POSTURE_WEIGHT,
     VISION_PARKOUR_REBOUND_WEIGHT,
     VISION_PARKOUR_STALL_WEIGHT,
     VISION_PIT_FALL_DEPTH_M,
@@ -72,6 +75,7 @@ from lope_rl_lab.tasks.vision.mdp.observations import (
     vision_height_scan,
 )
 from lope_rl_lab.tasks.vision.mdp.rewards import (
+    vision_airborne_hop_penalty,
     vision_base_height_l2,
     vision_body_roll_l2,
     vision_climb_height_progress,
@@ -79,11 +83,13 @@ from lope_rl_lab.tasks.vision.mdp.rewards import (
     vision_feet_air_time,
     vision_feet_edge_penalty,
     vision_feet_stumble,
+    vision_foot_impact_l2,
     vision_hip_pos_l2,
     vision_lateral_dodge_penalty,
     vision_lin_vel_z_l2,
     vision_on_summit_clean,
     vision_orientation_l2,
+    vision_pair_mean_posture_l2,
     vision_parkour_rebound_penalty,
     vision_parkour_stall_penalty,
     vision_track_lin_vel_xy,
@@ -98,6 +104,20 @@ ROBOT = SceneEntityCfg("robot")
 LEGS = SceneEntityCfg("robot", joint_names=list(JOINT_NAMES), preserve_order=True)
 HIPS = SceneEntityCfg("robot", joint_names=[".*_hip_joint"])
 THIGH_CALF = SceneEntityCfg("robot", joint_names=[".*_(thigh|calf)_joint"])
+THIGH_CALF_PAIRS = SceneEntityCfg(
+    "robot",
+    joint_names=[
+        "fr_thigh_joint",
+        "fl_thigh_joint",
+        "rr_thigh_joint",
+        "rl_thigh_joint",
+        "fr_calf_joint",
+        "fl_calf_joint",
+        "rr_calf_joint",
+        "rl_calf_joint",
+    ],
+    preserve_order=True,
+)
 FEET = SceneEntityCfg("robot", body_names=list(FOOT_BODIES), preserve_order=True)
 FOOT_CONTACTS = SceneEntityCfg("contact_forces", body_names=list(FOOT_BODIES), preserve_order=True)
 LEG_CONTACTS = SceneEntityCfg("contact_forces", body_names=[".*_(thigh|calf)_Link"])
@@ -217,6 +237,21 @@ class VisionRewardsCfg:
         weight=VISION_TROT_GAIT_SYNC_WEIGHT,
         params={"command_name": "base_velocity", "sensor_cfg": FOOT_CONTACTS},
     )
+    airborne_hop_penalty = RewardTermCfg(
+        func=vision_airborne_hop_penalty,
+        weight=VISION_AIRBORNE_HOP_WEIGHT,
+        params={"command_name": "base_velocity", "sensor_cfg": FOOT_CONTACTS},
+    )
+    pair_mean_posture_l2 = RewardTermCfg(
+        func=vision_pair_mean_posture_l2,
+        weight=VISION_PAIR_MEAN_POSTURE_WEIGHT,
+        params={"asset_cfg": THIGH_CALF_PAIRS},
+    )
+    foot_impact_l2 = RewardTermCfg(
+        func=vision_foot_impact_l2,
+        weight=VISION_FOOT_IMPACT_WEIGHT,
+        params={"sensor_cfg": FOOT_CONTACTS},
+    )
     feet_slide = RewardTermCfg(
         func=feet_slide,
         weight=VISION_FEET_SLIDE_WEIGHT,
@@ -235,7 +270,7 @@ class VisionRewardsCfg:
     base_undesired_contacts = RewardTermCfg(
         func=vision_undesired_contacts,
         weight=VISION_BASE_UNDESIRED_CONTACT_WEIGHT,
-        params={"sensor_cfg": BASE_CONTACT, "normal_threshold_n": 30.0, "ascent_threshold_n": 80.0, "ascent_scale": 0.20},
+        params={"sensor_cfg": BASE_CONTACT, "normal_threshold_n": 20.0, "ascent_threshold_n": 80.0, "ascent_scale": 0.20},
     )
     parkour_stall_penalty = RewardTermCfg(
         func=vision_parkour_stall_penalty,

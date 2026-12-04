@@ -6,11 +6,12 @@ from collections.abc import Sequence
 import torch
 from isaaclab.utils import configclass
 
-from lope_rl_lab.assets.lope_cfg import STANDING_HEIGHT_M
+from lope_rl_lab.assets.lope_cfg import FOOT_BODIES, FOOT_SPHERE_RADIUS_M
 from lope_rl_lab.tasks.climb.commands_cfg import apply_straight_command_snap
 from lope_rl_lab.tasks.locomotion.commands_cfg import LopeVelCommand, LopeVelCommandCfg
-from lope_rl_lab.tasks.locomotion.mdp.observations import tensor
+from lope_rl_lab.tasks.locomotion.mdp.observations import foot_indices, tensor
 from lope_rl_lab.tasks.vision.config import (
+    VISION_CLIMB_CONTACT_THRESHOLD_N,
     VISION_COMMAND_RANGE_CURRICULUM,
     VISION_INITIAL_RANGES,
     VISION_RESAMPLING_TIME_S,
@@ -18,6 +19,8 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_TERRAIN_MAX_COMMANDS,
     VISION_ZERO_COMMAND_CURRICULUM,
 )
+from lope_rl_lab.tasks.vision.mdp.observations import height_scanner_base_xy
+from lope_rl_lab.tasks.vision.mdp.reward_math import compute_grounded_z_gain
 
 
 class LopeVisionVelCommand(LopeVelCommand):
@@ -71,7 +74,44 @@ class LopeVisionVelCommand(LopeVelCommand):
         self.desired_yaw.add_(self.velocity_command_b[:, 2] * dt)
         root_z = self.robot.data.root_pos_w.torch[:, 2]
         origin_z = self._env.scene.env_origins[:, 2]
-        z_gain = torch.clamp(root_z - (origin_z + STANDING_HEIGHT_M), min=0.0)
+
+        # Strictly measure GROUNDED platform elevation gain (requires >=2 contacting feet on deck + belly over deck)
+        # so mid-air pit pogo-jumps strictly produce 0.0 max_z_gain and cannot hack climb curriculum promotion.
+        env = self._env
+        sensor = env.scene["height_scanner"]
+        belly_mask = getattr(env, "_lope_vision_cmd_belly_mask", None)
+        if belly_mask is None:
+            xy = height_scanner_base_xy(sensor)
+            belly_mask = (xy[:, 0].abs() <= 0.16) & (xy[:, 1].abs() <= 0.12)
+            env._lope_vision_cmd_belly_mask = belly_mask
+        hits_z = tensor(sensor.data.ray_hits_w)[..., 2]
+        valid_z = torch.nan_to_num(hits_z, nan=-2.0, posinf=-2.0, neginf=-2.0)
+        belly_median_z = valid_z[:, belly_mask].median(dim=1).values
+
+        contact_sensor = env.scene["contact_forces"]
+        c_foot_ids = getattr(env, "_lope_vision_cmd_c_foot_ids", None)
+        if c_foot_ids is None:
+            c_foot_ids = foot_indices(contact_sensor.body_names)
+            env._lope_vision_cmd_c_foot_ids = c_foot_ids
+        r_foot_ids = getattr(env, "_lope_vision_cmd_r_foot_ids", None)
+        if r_foot_ids is None:
+            r_foot_ids = foot_indices(self.robot.body_names)
+            if [self.robot.body_names[i] for i in r_foot_ids] != list(FOOT_BODIES):
+                raise RuntimeError("Robot foot body order must match FOOT_BODIES")
+            env._lope_vision_cmd_r_foot_ids = r_foot_ids
+
+        forces = tensor(contact_sensor.data.net_forces_w_history)[:, :, c_foot_ids, :]
+        feet_in_contact = forces.norm(dim=-1).max(dim=1)[0] > float(VISION_CLIMB_CONTACT_THRESHOLD_N)
+        foot_z_w = tensor(self.robot.data.body_pos_w)[:, r_foot_ids, 2]
+
+        z_gain = compute_grounded_z_gain(
+            root_z=root_z,
+            origin_z=origin_z,
+            belly_median_z=belly_median_z,
+            feet_in_contact=feet_in_contact,
+            foot_z_w=foot_z_w,
+            foot_radius_m=FOOT_SPHERE_RADIUS_M,
+        )
         new_max = torch.maximum(self.max_z_gain, z_gain)
         self.z_ratchet_delta = torch.clamp(new_max - self.max_z_gain, min=0.0)
         self.max_z_gain = new_max
