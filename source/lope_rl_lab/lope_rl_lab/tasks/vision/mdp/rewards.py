@@ -14,8 +14,10 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_BOX_UP_DOWN_HEIGHT_RANGE_M,
     VISION_CLIMB_CONTACT_THRESHOLD_N,
     VISION_CLIMB_DECK_MARGIN_M,
+    VISION_CLIMB_FRONT_SYNC_DEADBAND_RAD,
     VISION_CLIMB_MIN_DECK_Z_M,
     VISION_CLIMB_MIN_FEET_CONTACT,
+    VISION_CLIMB_REAR_SYNC_SCALE,
     VISION_CLIMB_SUMMIT_CLEARANCE_M,
     VISION_EDGE_GRID_RES_M,
     VISION_FEET_AIR_TIME_MAX_S,
@@ -25,20 +27,26 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_FOOT_IMPACT_THRESHOLD_STAIRS_N,
     VISION_GAP_NEAR_CHASM_DROP_M,
     VISION_HIGH_PLATFORM_HEIGHT_RANGE_M,
+    VISION_JOINT_VEL_DEADBAND_CLIMB_RAD_S,
+    VISION_JOINT_VEL_DEADBAND_FLAT_RAD_S,
+    VISION_JOINT_VEL_DEADBAND_STAIRS_RAD_S,
     VISION_STAIRS_BASE_HEIGHT_TARGET_M,
     VISION_STAIRS_FEET_AIR_TIME_MAX_S,
     VISION_STAIRS_FEET_AIR_TIME_MIN_S,
+    VISION_TROT_FULL_SWING_S,
     VISION_TROT_GAIT_SYNC_MAX_ERR_S,
     VISION_TROT_GAIT_SYNC_STD_BOXES,
     VISION_TROT_GAIT_SYNC_STD_FLAT,
     VISION_TROT_GAIT_SYNC_STD_STAIRS,
-    VISION_TROT_GAIT_SYNC_STD_STONES,
+    VISION_TROT_MIN_SWING_S,
 )
 from lope_rl_lab.tasks.vision.mdp.observations import height_scanner_base_xy
 from lope_rl_lab.tasks.vision.mdp.reward_math import (
     compute_grounded_summit_flags,
     compute_vision_airborne_hop,
+    compute_vision_climb_leg_sync_l2,
     compute_vision_foot_impact_l2,
+    compute_vision_joint_vel_excess_l2,
     compute_vision_pair_mean_posture_l2,
     compute_vision_trot_gait_sync,
 )
@@ -577,10 +585,11 @@ def vision_trot_gait_sync(
     command_name: str,
     sensor_cfg: SceneEntityCfg,
 ) -> torch.Tensor:
-    """Multiplicative Spot-style diagonal trot phase sync (crushes 4-foot pronking; 0 in wall/chasm/drop zones)."""
+    """Gentle cadence-gated diagonal trot phase sync (0 for <0.13 s frantic pitter-patter & parkour zones)."""
     sensor = env.scene.sensors[sensor_cfg.name]
     cur_air = tensor(sensor.data.current_air_time)[:, sensor_cfg.body_ids]
     cur_con = tensor(sensor.data.current_contact_time)[:, sensor_cfg.body_ids]
+    last_air = tensor(sensor.data.last_air_time)[:, sensor_cfg.body_ids]
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
     gravity_b = tensor(env.scene["robot"].data.projected_gravity_b)
@@ -589,19 +598,16 @@ def vision_trot_gait_sync(
     is_sd = env_is_stairs_down(env)
     is_su = env_is_stairs_up(env)
     is_disc = env_is_discrete(env)
-    is_stones = env_is_stones_terrain(env)
 
     std_vec = torch.full((env.num_envs,), float(VISION_TROT_GAIT_SYNC_STD_FLAT), dtype=cur_air.dtype, device=cur_air.device)
     std_vec = torch.where(is_sd | is_su, torch.full_like(std_vec, float(VISION_TROT_GAIT_SYNC_STD_STAIRS)), std_vec)
     std_vec = torch.where(is_disc, torch.full_like(std_vec, float(VISION_TROT_GAIT_SYNC_STD_BOXES)), std_vec)
-    std_vec = torch.where(is_stones, torch.full_like(std_vec, float(VISION_TROT_GAIT_SYNC_STD_STONES)), std_vec)
 
     scale = torch.ones_like(std_vec)
-    scale = torch.where(is_sd, torch.full_like(scale, 1.50), scale)
-    scale = torch.where(is_su, torch.full_like(scale, 0.90), scale)
-    scale = torch.where(is_disc, torch.full_like(scale, 0.70), scale)
-    scale = torch.where(is_stones, torch.full_like(scale, 0.40), scale)
-    scale = torch.where(_unobstructed_parkour_mask(env), torch.zeros_like(scale), scale)
+    scale = torch.where(is_sd, torch.full_like(scale, 1.20), scale)
+    scale = torch.where(is_su, torch.full_like(scale, 0.50), scale)
+    scale = torch.where(is_disc, torch.full_like(scale, 0.40), scale)
+    scale = torch.where(env_is_stones_terrain(env) | _unobstructed_parkour_mask(env), torch.zeros_like(scale), scale)
 
     return compute_vision_trot_gait_sync(
         current_air_time=cur_air,
@@ -610,6 +616,9 @@ def vision_trot_gait_sync(
         upright_scale=upright_scale,
         active_scale=scale,
         std=std_vec,
+        last_air_time=last_air,
+        min_swing_s=VISION_TROT_MIN_SWING_S,
+        full_swing_s=VISION_TROT_FULL_SWING_S,
         max_err_s=VISION_TROT_GAIT_SYNC_MAX_ERR_S,
     )
 
@@ -619,24 +628,63 @@ def vision_airborne_hop_penalty(
     command_name: str,
     sensor_cfg: SceneEntityCfg,
 ) -> torch.Tensor:
-    """Kill 4-foot pronking & double-leg rabbit-hopping everywhere outside active wall climb / chasm leap / drop zones."""
+    """Soft anti-pronk guard: full on stairs_down (1.0x), light on stairs_up (0.25x), flight0-only (0.4x) on flat/boxes."""
     sensor = env.scene.sensors[sensor_cfg.name]
     forces = tensor(sensor.data.net_forces_w_history)[:, :, sensor_cfg.body_ids, :]
     foot_forces_norm = torch.linalg.vector_norm(forces, dim=-1).max(dim=1).values
     cmd_xy = tensor(env.command_manager.get_command(command_name))[:, :2]
     cmd_speed = torch.linalg.vector_norm(cmd_xy, dim=1)
 
-    is_stones = env_is_stones_terrain(env)
-    scale = torch.ones_like(cmd_speed)
-    scale = torch.where(env_is_stairs_up(env) | env_is_discrete(env), torch.full_like(scale, 0.55), scale)
-    scale = torch.where(is_stones, torch.full_like(scale, 0.30), scale)
+    is_sd = env_is_stairs_down(env)
+    is_su = env_is_stairs_up(env)
+    # On non-stair terrains only penalize full 4-foot flight0 so natural long-stride transitions never get choked
+    flight0_only = ~(is_sd | is_su)
+    scale = torch.full_like(cmd_speed, 0.40)
+    scale = torch.where(is_sd, torch.ones_like(scale), scale)
+    scale = torch.where(is_su, torch.full_like(scale, 0.25), scale)
     scale = torch.where(_unobstructed_parkour_mask(env), torch.zeros_like(scale), scale)
 
     return compute_vision_airborne_hop(
         foot_forces_norm=foot_forces_norm,
         active_scale=scale,
         cmd_speed=cmd_speed,
-        flight0_only_mask=is_stones,
+        flight0_only_mask=flight0_only,
+    )
+
+
+def vision_joint_vel_excess_l2(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Curb frantic high-speed leg flailing/buzzing (8 rad/s flat, 9 rad/s stairs, 12 rad/s climb/gap)."""
+    robot = env.scene[asset_cfg.name]
+    dq = tensor(robot.data.joint_vel)[:, asset_cfg.joint_ids]
+    db = torch.full((env.num_envs,), float(VISION_JOINT_VEL_DEADBAND_FLAT_RAD_S), dtype=dq.dtype, device=dq.device)
+    db = torch.where(
+        env_is_stairs(env) | env_is_stones_terrain(env),
+        torch.full_like(db, float(VISION_JOINT_VEL_DEADBAND_STAIRS_RAD_S)),
+        db,
+    )
+    db = torch.where(
+        _unobstructed_parkour_mask(env),
+        torch.full_like(db, float(VISION_JOINT_VEL_DEADBAND_CLIMB_RAD_S)),
+        db,
+    )
+    return compute_vision_joint_vel_excess_l2(dq, deadband_rad_s=db)
+
+
+def vision_climb_front_leg_sync_l2(env, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+    """Stop frantic alternating paw-scratching during vertical wall climbs; strictly 0 outside active climb zones."""
+    active = is_active_climb_zone(env)
+    if not bool(active.any()):
+        return torch.zeros(env.num_envs, dtype=torch.float32, device=env.device)
+    robot = env.scene[asset_cfg.name]
+    root_z = tensor(robot.data.root_pos_w)[:, 2]
+    origin_z = env.scene.env_origins[:, 2]
+    dz = root_z - (origin_z + STANDING_HEIGHT_M)
+    tc_q = tensor(robot.data.joint_pos)[:, asset_cfg.joint_ids]
+    return compute_vision_climb_leg_sync_l2(
+        tc_q,
+        active & (dz >= 0.04),
+        deadband_rad=VISION_CLIMB_FRONT_SYNC_DEADBAND_RAD,
+        rear_scale=VISION_CLIMB_REAR_SYNC_SCALE,
     )
 
 
@@ -779,6 +827,7 @@ __all__ = [
     "vision_airborne_hop_penalty",
     "vision_base_height_l2",
     "vision_body_roll_l2",
+    "vision_climb_front_leg_sync_l2",
     "vision_climb_height_progress",
     "vision_climb_summit_success",
     "vision_feet_air_time",
@@ -786,6 +835,7 @@ __all__ = [
     "vision_feet_stumble",
     "vision_foot_impact_l2",
     "vision_hip_pos_l2",
+    "vision_joint_vel_excess_l2",
     "vision_lateral_dodge_penalty",
     "vision_lin_vel_z_l2",
     "vision_on_summit_clean",

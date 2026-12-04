@@ -6,11 +6,15 @@ import torch
 from lope_rl_lab.assets.lope_cfg import FOOT_SPHERE_RADIUS_M
 from lope_rl_lab.tasks.vision.config import (
     VISION_CLIMB_DECK_MARGIN_M,
+    VISION_CLIMB_FRONT_SYNC_DEADBAND_RAD,
     VISION_CLIMB_MIN_DECK_Z_M,
     VISION_CLIMB_MIN_FEET_CONTACT,
+    VISION_CLIMB_REAR_SYNC_SCALE,
     VISION_CLIMB_SUMMIT_CLEARANCE_M,
     VISION_FOOT_IMPACT_SCALE_N,
+    VISION_TROT_FULL_SWING_S,
     VISION_TROT_GAIT_SYNC_MAX_ERR_S,
+    VISION_TROT_MIN_SWING_S,
 )
 
 
@@ -93,13 +97,17 @@ def compute_vision_trot_gait_sync(
     active_scale: torch.Tensor,
     std: float | torch.Tensor,
     *,
+    last_air_time: torch.Tensor | None = None,
+    min_swing_s: float = VISION_TROT_MIN_SWING_S,
+    full_swing_s: float = VISION_TROT_FULL_SWING_S,
     max_err_s: float = VISION_TROT_GAIT_SYNC_MAX_ERR_S,
     min_cmd_mps: float = 0.15,
 ) -> torch.Tensor:
-    """Multiplicative Spot-style diagonal trot phase reward (FR/RL & FL/RR synced, adjacent pairs strictly anti-phase).
+    """Multiplicative Spot-style diagonal trot phase reward with cadence gating (blocks frantic pitter-patter).
 
-    Unlike additive ``0.5 * (sync + async)``, the product ``sync * async`` crushes 4-foot pronking/rabbit-hopping
-    to ``< 0.01`` while rewarding clean diagonal trotting near ``1.0``. Strictly sagittal-mirror invariant.
+    When ``last_air_time`` is supplied, steps with mean completed swing duration ``<= min_swing_s`` (high-frequency
+    >3.5 Hz pitter-patter) receive ``0.0`` reward, ramping smoothly to ``1.0`` at natural ``>= full_swing_s`` strides.
+    Strictly sagittal-mirror invariant.
     """
     max_err_sq = float(max_err_s) ** 2
     std_t = std if isinstance(std, torch.Tensor) else float(std)
@@ -117,6 +125,14 @@ def compute_vision_trot_gait_sync(
     sync_r = _sync(0, 3) * _sync(1, 2)
     async_r = _async(0, 1) * _async(2, 3) * _async(0, 2) * _async(1, 3)
     rew = sync_r * async_r * upright_scale * active_scale
+    if last_air_time is not None and float(full_swing_s) > float(min_swing_s):
+        mean_swing = torch.clamp(last_air_time, min=0.0).mean(dim=1)
+        cadence_gate = torch.clamp(
+            (mean_swing - float(min_swing_s)) / (float(full_swing_s) - float(min_swing_s)),
+            min=0.0,
+            max=1.0,
+        )
+        rew = rew * cadence_gate
     moving = cmd_speed > float(min_cmd_mps)
     return torch.where(moving, rew, torch.zeros_like(rew))
 
@@ -185,11 +201,43 @@ def compute_vision_foot_impact_l2(
     return torch.sum(torch.square(excess), dim=1)
 
 
+def compute_vision_joint_vel_excess_l2(
+    joint_vel: torch.Tensor,
+    deadband_rad_s: float | torch.Tensor,
+) -> torch.Tensor:
+    """Deadband squared joint velocity penalty (stops frantic leg buzzing/flailing without slowing 2.2 Hz strides)."""
+    db = deadband_rad_s.unsqueeze(-1) if isinstance(deadband_rad_s, torch.Tensor) else float(deadband_rad_s)
+    excess = torch.clamp(torch.abs(joint_vel) - db, min=0.0)
+    return torch.sum(torch.square(excess), dim=1)
+
+
+def compute_vision_climb_leg_sync_l2(
+    tc_pair_pos: torch.Tensor,
+    actively_climbing: torch.Tensor,
+    *,
+    deadband_rad: float = VISION_CLIMB_FRONT_SYNC_DEADBAND_RAD,
+    rear_scale: float = VISION_CLIMB_REAR_SYNC_SCALE,
+) -> torch.Tensor:
+    """Curb frantic alternating front/rear leg scratching during vertical wall climbs (mirrored Lope URDF axes)."""
+    ex_ft = torch.clamp(torch.abs(tc_pair_pos[:, 0] + tc_pair_pos[:, 1]) - float(deadband_rad), min=0.0)
+    ex_rt = torch.clamp(torch.abs(tc_pair_pos[:, 2] + tc_pair_pos[:, 3]) - float(deadband_rad), min=0.0)
+    ex_fc = torch.clamp(torch.abs(tc_pair_pos[:, 4] + tc_pair_pos[:, 5]) - float(deadband_rad), min=0.0)
+    ex_rc = torch.clamp(torch.abs(tc_pair_pos[:, 6] + tc_pair_pos[:, 7]) - float(deadband_rad), min=0.0)
+    pen = (
+        torch.square(ex_ft)
+        + torch.square(ex_fc)
+        + float(rear_scale) * (torch.square(ex_rt) + torch.square(ex_rc))
+    )
+    return torch.where(actively_climbing, pen, torch.zeros_like(pen))
+
+
 __all__ = [
     "compute_grounded_summit_flags",
     "compute_grounded_z_gain",
     "compute_vision_airborne_hop",
+    "compute_vision_climb_leg_sync_l2",
     "compute_vision_foot_impact_l2",
+    "compute_vision_joint_vel_excess_l2",
     "compute_vision_pair_mean_posture_l2",
     "compute_vision_trot_gait_sync",
 ]

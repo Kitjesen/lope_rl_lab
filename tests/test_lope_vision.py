@@ -77,7 +77,9 @@ from lope_rl_lab.tasks.vision.mdp.reward_math import (
     compute_grounded_summit_flags,
     compute_grounded_z_gain,
     compute_vision_airborne_hop,
+    compute_vision_climb_leg_sync_l2,
     compute_vision_foot_impact_l2,
+    compute_vision_joint_vel_excess_l2,
     compute_vision_pair_mean_posture_l2,
     compute_vision_trot_gait_sync,
 )
@@ -176,8 +178,8 @@ class LopeVisionConfigTests(unittest.TestCase):
         self.assertEqual(VISION_STONE_GAP_RANGE_M, (0.08, 0.28))
         self.assertEqual(VISION_DISCRETE_BOX_HEIGHT_RANGE_M, (0.04, 0.24))
         self.assertEqual(VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT, 260.0)
-        self.assertEqual(VISION_FEET_AIR_TIME_MIN_S, 0.18)
-        self.assertEqual(VISION_STAIRS_FEET_AIR_TIME_MIN_S, 0.12)
+        self.assertEqual(VISION_FEET_AIR_TIME_MIN_S, 0.20)
+        self.assertEqual(VISION_STAIRS_FEET_AIR_TIME_MIN_S, 0.14)
         self.assertEqual(VISION_TERRAIN_MAX_COMMANDS["gap"]["lin_vel_x"], (0.65, 1.6))
         self.assertEqual(VISION_TERRAIN_MAX_COMMANDS["stepping_stones"]["lin_vel_x"], (0.30, 1.00))
         self.assertEqual(VISION_TERRAIN_MAX_COMMANDS["discrete_boxes"]["lin_vel_x"], (0.25, 1.2))
@@ -914,6 +916,34 @@ class LopeVisionV2GroundedClimbAndTrotTests(unittest.TestCase):
         perm = torch.tensor([1, 0, 3, 2], dtype=torch.long)
         rew_m = compute_vision_trot_gait_sync(air[:, perm], con[:, perm], speed, upright, scale, std=0.030)
         self.assertTrue(torch.allclose(rew, rew_m, atol=1e-6))
+
+        # Cadence gate: frantic 5-6 Hz pitter-patter (last_air=0.09 s) earns 0.0; natural 2.2 Hz (0.22 s) earns full!
+        fast_last = torch.full((3, 4), 0.09)
+        slow_last = torch.full((3, 4), 0.22)
+        rew_fast = compute_vision_trot_gait_sync(air, con, speed, upright, scale, std=0.045, last_air_time=fast_last)
+        rew_slow = compute_vision_trot_gait_sync(air, con, speed, upright, scale, std=0.045, last_air_time=slow_last)
+        self.assertAlmostEqual(float(rew_fast[0]), 0.0, places=6)
+        self.assertGreater(float(rew_slow[0]), 0.99)
+
+    def test_joint_vel_excess_and_climb_leg_sync_stop_frantic_flailing(self):
+        # Row 0: calm 2.2 Hz stride (6 rad/s < 8 rad/s deadband) -> 0 penalty
+        # Row 1: frantic flailing (15 rad/s) -> large penalty
+        dq = torch.tensor([[6.0] * 12, [15.0] * 12])
+        pen_v = compute_vision_joint_vel_excess_l2(dq, deadband_rad_s=8.0)
+        self.assertAlmostEqual(float(pen_v[0]), 0.0, places=6)
+        self.assertGreater(float(pen_v[1]), 500.0)
+
+        # Climb leg sync: row 0 synchronized bilateral wall reach (fr = -fl in mirrored Lope URDF axes -> fr+fl=0) -> 0
+        # row 1 alternating frantic scratching (fr = +0.8, fl = +0.8 -> fr+fl=1.6 >> 0.40) -> positive penalty
+        tc = torch.tensor(
+            [
+                [0.8, -0.8, 0.5, -0.5, -1.2, 1.2, -1.0, 1.0],
+                [0.8,  0.8, 0.5,  0.5, -1.2, -1.2, -1.0, -1.0],
+            ]
+        )
+        pen_s = compute_vision_climb_leg_sync_l2(tc, torch.tensor([True, True]))
+        self.assertAlmostEqual(float(pen_s[0]), 0.0, places=6)
+        self.assertGreater(float(pen_s[1]), 4.0)
 
     def test_airborne_hop_pair_mean_and_foot_impact_crush_bounding_and_preserve_trot(self):
         # Diagonal trot (FR & RL in contact at 70 N; FL & RR in air) vs 4-foot airborne pronk vs heavy 180 N stomp

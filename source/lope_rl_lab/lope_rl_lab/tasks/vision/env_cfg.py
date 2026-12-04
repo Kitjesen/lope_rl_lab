@@ -34,6 +34,7 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_BASE_ILLEGAL_CONTACT_N,
     VISION_BASE_UNDESIRED_CONTACT_WEIGHT,
     VISION_BODY_ROLL_WEIGHT,
+    VISION_CLIMB_FRONT_SYNC_WEIGHT,
     VISION_CLIMB_HEIGHT_PROGRESS_WEIGHT,
     VISION_CLIMB_ON_SUMMIT_CLEAN_WEIGHT,
     VISION_CLIMB_SUMMIT_SUCCESS_WEIGHT,
@@ -52,6 +53,7 @@ from lope_rl_lab.tasks.vision.config import (
     VISION_JOINT_POS_LIMITS_WEIGHT,
     VISION_JOINT_POWER_WEIGHT,
     VISION_JOINT_TORQUE_WEIGHT,
+    VISION_JOINT_VEL_EXCESS_WEIGHT,
     VISION_LATERAL_DODGE_WEIGHT,
     VISION_LEG_UNDESIRED_CONTACT_WEIGHT,
     VISION_LIN_VEL_Z_WEIGHT,
@@ -78,6 +80,7 @@ from lope_rl_lab.tasks.vision.mdp.rewards import (
     vision_airborne_hop_penalty,
     vision_base_height_l2,
     vision_body_roll_l2,
+    vision_climb_front_leg_sync_l2,
     vision_climb_height_progress,
     vision_climb_summit_success,
     vision_feet_air_time,
@@ -85,6 +88,7 @@ from lope_rl_lab.tasks.vision.mdp.rewards import (
     vision_feet_stumble,
     vision_foot_impact_l2,
     vision_hip_pos_l2,
+    vision_joint_vel_excess_l2,
     vision_lateral_dodge_penalty,
     vision_lin_vel_z_l2,
     vision_on_summit_clean,
@@ -251,6 +255,16 @@ class VisionRewardsCfg:
         func=vision_foot_impact_l2,
         weight=VISION_FOOT_IMPACT_WEIGHT,
         params={"sensor_cfg": FOOT_CONTACTS},
+    )
+    joint_vel_excess_l2 = RewardTermCfg(
+        func=vision_joint_vel_excess_l2,
+        weight=VISION_JOINT_VEL_EXCESS_WEIGHT,
+        params={"asset_cfg": LEGS},
+    )
+    climb_front_leg_sync_l2 = RewardTermCfg(
+        func=vision_climb_front_leg_sync_l2,
+        weight=VISION_CLIMB_FRONT_SYNC_WEIGHT,
+        params={"asset_cfg": THIGH_CALF_PAIRS},
     )
     feet_slide = RewardTermCfg(
         func=feet_slide,
