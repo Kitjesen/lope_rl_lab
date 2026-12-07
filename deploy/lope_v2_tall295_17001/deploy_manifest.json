@@ -1,0 +1,285 @@
+{
+  "bundle_name": "lope_v2_tall295_17001",
+  "robot": "lope_rs02_12dof",
+  "task": "lope-locomotion-mixed",
+  "checkpoint_name": "model_17001.pt",
+  "completed_updates": 17001,
+  "urdf_sha256": "939b56e92233a3866efdc9bcf65e21298cda35547e02b100c9c3086aaa5b40d8",
+  "policy_hz": 50.0,
+  "control_dt_s": 0.02,
+  "history_layout": "frame_major_current_last",
+  "policy_input_dim": 450,
+  "frame_dim": 45,
+  "history_length": 10,
+  "action_dim": 12,
+  "joint_names": [
+    "fr_hip_joint",
+    "fr_thigh_joint",
+    "fr_calf_joint",
+    "fl_hip_joint",
+    "fl_thigh_joint",
+    "fl_calf_joint",
+    "rr_hip_joint",
+    "rr_thigh_joint",
+    "rr_calf_joint",
+    "rl_hip_joint",
+    "rl_thigh_joint",
+    "rl_calf_joint"
+  ],
+  "standing_pose_rad": {
+    "fr_hip_joint": -0.08,
+    "fr_thigh_joint": -0.8175230341,
+    "fr_calf_joint": 1.3159416215,
+    "fl_hip_joint": 0.08,
+    "fl_thigh_joint": 0.8175230341,
+    "fl_calf_joint": -1.3159416215,
+    "rr_hip_joint": 0.08,
+    "rr_thigh_joint": -0.8175230341,
+    "rr_calf_joint": 1.3159416215,
+    "rl_hip_joint": -0.08,
+    "rl_thigh_joint": 0.8175230341,
+    "rl_calf_joint": -1.3159416215
+  },
+  "standing_height_m": 0.295,
+  "base_height_target_m": 0.3,
+  "spawn_height_m": 0.3063334708897151,
+  "stance_width_m": 0.2517091454009088,
+  "action_scale_rad": {
+    "hip": 0.15,
+    "thigh": 0.2,
+    "calf": 0.2
+  },
+  "soft_action_clips_rad": {
+    "fr_hip_joint": [
+      -0.9450000000000001,
+      0.9450000000000001
+    ],
+    "fr_thigh_joint": [
+      -2.8877963267948967,
+      1.6662036732051035
+    ],
+    "fr_calf_joint": [
+      0.4849999999999999,
+      2.015
+    ],
+    "fl_hip_joint": [
+      -0.9450000000000001,
+      0.9450000000000001
+    ],
+    "fl_thigh_joint": [
+      -1.6662036732051035,
+      2.8877963267948967
+    ],
+    "fl_calf_joint": [
+      -2.015,
+      -0.4849999999999999
+    ],
+    "rr_hip_joint": [
+      -0.9450000000000001,
+      0.9450000000000001
+    ],
+    "rr_thigh_joint": [
+      -2.8877963267948967,
+      1.6662036732051035
+    ],
+    "rr_calf_joint": [
+      0.4849999999999999,
+      2.015
+    ],
+    "rl_hip_joint": [
+      -0.9450000000000001,
+      0.9450000000000001
+    ],
+    "rl_thigh_joint": [
+      -1.6662036732051035,
+      2.8877963267948967
+    ],
+    "rl_calf_joint": [
+      -2.015,
+      -0.4849999999999999
+    ]
+  },
+  "obs_command_scale": [
+    0.5,
+    1.0,
+    1.0
+  ],
+  "terrain_max_commands": {
+    "flat": {
+      "lin_vel_x": [
+        -4.5,
+        4.2
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -3.0,
+        3.0
+      ]
+    },
+    "wave": {
+      "lin_vel_x": [
+        -1.5,
+        1.5
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    },
+    "slope_up": {
+      "lin_vel_x": [
+        -1.5,
+        1.5
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    },
+    "slope_down": {
+      "lin_vel_x": [
+        -1.5,
+        1.5
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    },
+    "rough_slope": {
+      "lin_vel_x": [
+        -1.5,
+        1.5
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    },
+    "stairs_up": {
+      "lin_vel_x": [
+        -1.0,
+        1.0
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    },
+    "stairs_down": {
+      "lin_vel_x": [
+        -1.0,
+        1.0
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    },
+    "obstacles": {
+      "lin_vel_x": [
+        -1.0,
+        1.0
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    },
+    "small_squares": {
+      "lin_vel_x": [
+        -1.0,
+        1.0
+      ],
+      "lin_vel_y": [
+        -1.0,
+        1.0
+      ],
+      "ang_vel_yaw": [
+        -1.5,
+        1.5
+      ]
+    }
+  },
+  "actuators": {
+    "battery_cells": 14,
+    "hip_thigh": {
+      "peak_torque_motoring": 14.5,
+      "peak_torque_braking": 16.5,
+      "continuous_torque_nm": 7.0,
+      "corner_velocity": 24.0,
+      "velocity_limit": 42.9350995991,
+      "stiffness": 40.0,
+      "damping": 0.8,
+      "armature": 0.0042,
+      "friction": 0.01,
+      "min_delay": 0,
+      "max_delay": 3
+    },
+    "calf": {
+      "peak_torque_motoring": 28.0,
+      "peak_torque_braking": 32.0,
+      "continuous_torque_nm": 14.0,
+      "corner_velocity": 12.0,
+      "velocity_limit": 21.4675497995,
+      "stiffness": 60.0,
+      "damping": 1.5,
+      "armature": 0.0168,
+      "friction": 0.02,
+      "min_delay": 0,
+      "max_delay": 3
+    }
+  },
+  "parity_verification": {
+    "zeros": {
+      "pytorch_vs_torchscript_max_abs_diff": 0.0,
+      "pytorch_vs_onnx_max_abs_diff": 3.2782554626464844e-07
+    },
+    "random_0.5": {
+      "pytorch_vs_torchscript_max_abs_diff": 0.0,
+      "pytorch_vs_onnx_max_abs_diff": 5.960464477539062e-07
+    },
+    "random_1.5": {
+      "pytorch_vs_torchscript_max_abs_diff": 0.0,
+      "pytorch_vs_onnx_max_abs_diff": 3.337860107421875e-06
+    }
+  },
+  "files_sha256": {
+    "config.yaml": "3f14e21fb69d88ef140029738fad9314af07ccc64b98b2a6c1dea6a80cd7ef9f",
+    "lope.urdf": "939b56e92233a3866efdc9bcf65e21298cda35547e02b100c9c3086aaa5b40d8",
+    "model_17001.pt": "d4a9848dd4e832cd9a9b6e054ab2ea1d26f1c1a0af1b32609403a1cb0f2c0418",
+    "policy.onnx": "b79279e775b98b8238e02fb5ea0fecac61ee3b01dbb223d54724f0988e1522bb",
+    "policy.pt": "7352f932d08ae08c0531acb16ba5fab9e14cf4190ef3fcbea269420ab4f0d5d2"
+  }
+}
